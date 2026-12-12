@@ -1,0 +1,26 @@
+[package]
+name = "kp-keystate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Reactive gpg-agent passphrase-cache state for KryptoPass"
+publish = false
+
+[lib]
+name = "kryptopass_keystate"
+
+[dependencies]
+kryptopass-keyring = { package = "kp-keyring", path = "../kp-keyring" }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+thiserror = "2.0"
+tracing = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "sync", "time", "test-util"] }
+
+[lints]
+workspace = true

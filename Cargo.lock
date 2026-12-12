@@ -1798,6 +1798,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kp-keystate"
+version = "0.1.0"
+dependencies = [
+ "kp-keyring",
+ "libc",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kp-lan"
 version = "0.1.0"
 dependencies = [

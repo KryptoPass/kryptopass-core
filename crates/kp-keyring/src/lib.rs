@@ -17,6 +17,7 @@
 //! GnuPG [`MINIMUM_GNUPG`] or later is required; older engines are refused
 //! with [`Error::UnsupportedEngine`] before any operation runs.
 
+mod agent;
 mod backend;
 mod crypto;
 mod error;
@@ -30,6 +31,10 @@ mod types;
 #[cfg(feature = "vault")]
 mod vault;
 
+pub use agent::{
+    AgentCacheError, AgentCachePort, GpgAgentCache, KeyCacheSnapshot, KeyLockState, KeyStatus,
+    Keygrip, agent_socket_path,
+};
 pub use backend::MINIMUM_GNUPG;
 pub use crypto::Unlock;
 pub use error::{Backend, CommandError, Error, FileError, InvalidInput, Result, Step, Unconfirmed};
