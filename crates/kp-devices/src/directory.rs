@@ -46,6 +46,9 @@ pub struct DeviceDirectorySnapshot {
     pub revision: u64,
     /// Trusted peers in stable device-ID order.
     pub devices: Vec<DeviceSnapshot>,
+    /// The name each peer gave itself in its last session hello, already
+    /// cleaned for display. Unverified: it is never used to identify a device.
+    pub peer_names: BTreeMap<DeviceId, String>,
 }
 
 impl DeviceDirectorySnapshot {
@@ -128,6 +131,7 @@ impl DeviceDirectory {
         let initial = Arc::new(DeviceDirectorySnapshot {
             revision: 0,
             devices: Vec::new(),
+            peer_names: BTreeMap::new(),
         });
         let (snapshots, _receiver) = watch::channel(initial);
         Self {
@@ -189,10 +193,24 @@ impl DeviceDirectory {
             });
         }
         devices.sort_by_key(|device| device.identity.device_id);
+        // A name stays only with the exact identity that sent it.
+        let peer_names = current
+            .peer_names
+            .iter()
+            .filter(|(id, _)| {
+                current.get(id).is_some_and(|previous| {
+                    devices
+                        .iter()
+                        .any(|device| device.identity == previous.identity)
+                })
+            })
+            .map(|(id, name)| (*id, name.clone()))
+            .collect();
         self.snapshots
             .send_replace(Arc::new(DeviceDirectorySnapshot {
                 revision: next_revision,
                 devices,
+                peer_names,
             }));
         Ok(())
     }
@@ -337,6 +355,39 @@ impl DeviceDirectory {
             return Ok(());
         }
         device.connection_info = info;
+        next.revision = current
+            .revision
+            .checked_add(1)
+            .ok_or(DeviceDirectoryError::RevisionExhausted)?;
+        self.snapshots.send_replace(Arc::new(next));
+        Ok(())
+    }
+
+    /// Records the name `peer` gave itself in the hello of this exact generation.
+    pub(crate) fn set_peer_name_for_generation(
+        &self,
+        peer: &PublicIdentity,
+        generation: u64,
+        name: Option<String>,
+    ) -> Result<(), DeviceDirectoryError> {
+        let _mutation = self.lock_mutations()?;
+        let current = self.snapshot();
+        current
+            .get(&peer.device_id)
+            .filter(|device| {
+                device.trust == TrustState::Trusted
+                    && device.identity == *peer
+                    && device.connection_generation == generation
+            })
+            .ok_or(DeviceDirectoryError::PeerNotTrusted)?;
+        if current.peer_names.get(&peer.device_id) == name.as_ref() {
+            return Ok(());
+        }
+        let mut next = (*current).clone();
+        match name {
+            Some(name) => next.peer_names.insert(peer.device_id, name),
+            None => next.peer_names.remove(&peer.device_id),
+        };
         next.revision = current
             .revision
             .checked_add(1)

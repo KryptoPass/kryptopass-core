@@ -926,6 +926,7 @@ fn validate_session_hello(value: &proto::SessionHello) -> Result<(), ProtocolErr
             field: "reconnect_port",
         });
     }
+    require_max(&value.device_name, 64, "device_name")?;
     Ok(())
 }
 

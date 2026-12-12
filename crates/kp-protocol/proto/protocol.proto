@@ -234,6 +234,9 @@ message SessionHello {
   // 0 unspecified (or the sender is simply an older build), 1 no enrolled strong biometric,
   // 2 the identity store is full, 3 other local cause. Informational only: never gates anything.
   uint32 key_transfer_unavailable_reason = 9;
+  // The sender's own name for itself ("Pixel 8", the computer's hostname), 0..64 bytes.
+  // Display only, shown while the user has not named the device; never identifies it.
+  string device_name = 10;
 }
 
 // Public fingerprints of the OpenPGP keys the sender holds private keys for, so the

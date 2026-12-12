@@ -185,15 +185,22 @@ fn start_session_internal<T: PeerTransport + 'static>(
         )
         .await;
         let exit = match initial {
-            Ok((
-                remote_reconnect_port,
-                remote_sync_version,
-                remote_sync_rounds_version,
-                remote_synthetic_version,
-                remote_vault_keys_version,
-                remote_approval_version,
-                remote_key_transfer_unavailable_reason,
-            )) if owner_directory.session_is_current(&expected_peer, generation) => {
+            Ok(RemoteHello {
+                reconnect_port: remote_reconnect_port,
+                sync_version: remote_sync_version,
+                sync_rounds_version: remote_sync_rounds_version,
+                synthetic_key_transfer_version: remote_synthetic_version,
+                vault_keys_version: remote_vault_keys_version,
+                approval_version: remote_approval_version,
+                key_transfer_unavailable_reason: remote_key_transfer_unavailable_reason,
+                device_name: remote_device_name,
+            }) if owner_directory.session_is_current(&expected_peer, generation) => {
+                // Display only; failing to record it never affects the session.
+                let _ = owner_directory.set_peer_name_for_generation(
+                    &expected_peer,
+                    generation,
+                    remote_device_name,
+                );
                 if owner_directory
                     .update_connection_state_for_generation(
                         &expected_peer,

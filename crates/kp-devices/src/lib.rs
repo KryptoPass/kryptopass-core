@@ -41,7 +41,7 @@ use session::*;
 pub use start::*;
 use sync_worker::*;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError as StdTrySendError, sync_channel};

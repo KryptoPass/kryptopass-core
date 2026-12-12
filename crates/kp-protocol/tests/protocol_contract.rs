@@ -1194,6 +1194,7 @@ fn synthetic_transfer_session_hello_keeps_capability_disabled_by_default()
         vault_keys_version: 0,
         approval_version: 0,
         key_transfer_unavailable_reason: 0,
+        device_name: String::new(),
         session_version: 1,
         device_id: bytes(32, 1),
         reconnect_port: 0,
@@ -1218,6 +1219,7 @@ fn sync_rounds_session_capability_roundtrips_and_rejects_duplicate_or_overflow()
             vault_keys_version: 0,
             approval_version: 0,
             key_transfer_unavailable_reason: 0,
+            device_name: String::new(),
             session_version: 1,
             device_id: bytes(32, 1),
             reconnect_port: 0,
@@ -1238,6 +1240,7 @@ fn sync_rounds_session_capability_roundtrips_and_rejects_duplicate_or_overflow()
         vault_keys_version: 0,
         approval_version: 0,
         key_transfer_unavailable_reason: 0,
+        device_name: String::new(),
         session_version: 1,
         device_id: bytes(32, 1),
         reconnect_port: 0,
@@ -2019,6 +2022,23 @@ fn approval_request_rejects_out_of_range_enrichment() {
         decode_as(proto::MessageType::ApprovalRequest, &request),
         Err(ProtocolError::InvalidField {
             field: "process_chain"
+        })
+    ));
+}
+
+#[test]
+fn session_hello_device_name_is_bounded() {
+    let hello = |name: &str| proto::SessionHello {
+        session_version: 1,
+        device_id: bytes(32, 1),
+        device_name: name.to_owned(),
+        ..Default::default()
+    };
+    assert!(decode_as(proto::MessageType::SessionHello, &hello(&"a".repeat(64))).is_ok());
+    assert!(matches!(
+        decode_as(proto::MessageType::SessionHello, &hello(&"a".repeat(65))),
+        Err(ProtocolError::InvalidField {
+            field: "device_name"
         })
     ));
 }
