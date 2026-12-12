@@ -82,6 +82,10 @@ enum Edit {
     Person {
         id: Option<String>,
         name: String,
+        /// Other people's keys to assign to this person in the same edit, so a
+        /// person is never created empty by accident.
+        #[serde(default)]
+        keys: Vec<String>,
     },
     RemovePerson {
         id: String,
@@ -144,6 +148,46 @@ fn label(value: String) -> Result<String> {
     }
     Ok(value.to_owned())
 }
+/// Keys one "Add Person" may assign at once.
+const MAX_PERSON_KEYS: usize = 64;
+
+/// Assigns other people's keys to `person`, all or none. A key of your own
+/// (marked so, or unmarked with its private part here, as the UI shows it) is
+/// refused. A key that changes person loses its local verification, as when
+/// it is reassigned one by one.
+fn assign_keys(
+    catalog: &mut Catalog,
+    person: &str,
+    fingerprints: &[Fingerprint],
+    has_secret: impl Fn(&Fingerprint) -> bool,
+) -> Result<()> {
+    for fingerprint in fingerprints {
+        let own = catalog
+            .identities
+            .get(&fingerprint.to_string())
+            .and_then(|identity| identity.own)
+            .unwrap_or_else(|| has_secret(fingerprint));
+        if own {
+            bail!(crate::i18n::tr_noop(
+                "Your own identity is not assigned to another person."
+            ));
+        }
+    }
+    for fingerprint in fingerprints {
+        let identity = catalog
+            .identities
+            .entry(fingerprint.to_string())
+            .or_default();
+        if identity.person.as_deref() != Some(person) {
+            identity.person = Some(person.to_owned());
+            identity.own = Some(false);
+            identity.verified_at = None;
+            identity.verified_user_ids.clear();
+        }
+    }
+    Ok(())
+}
+
 fn key<'a>(keys: &'a [KeyInfo], fingerprint: &str) -> Result<&'a KeyInfo> {
     let fingerprint = Fingerprint::parse(fingerprint)?;
     keys.iter()
@@ -201,13 +245,33 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
                     identity.verified_user_ids.clear();
                 }
             }
-            Edit::Person { id, name } => {
+            Edit::Person {
+                id,
+                name,
+                keys: fingerprints,
+            } => {
                 let id = match id {
                     Some(id) if catalog.people.contains_key(&id) => id,
                     Some(_) => bail!(crate::i18n::tr_noop("The person no longer exists.")),
                     None => uuid::Uuid::new_v4().to_string(),
                 };
-                catalog.people.insert(id, Person { name: label(name)? });
+                if fingerprints.len() > MAX_PERSON_KEYS {
+                    bail!(crate::i18n::tr_noop(
+                        "The request exceeds the allowed size."
+                    ));
+                }
+                let assigned = fingerprints
+                    .iter()
+                    .map(|fingerprint| key(keys, fingerprint).map(|key| key.fingerprint.clone()))
+                    .collect::<Result<Vec<_>>>()?;
+                catalog
+                    .people
+                    .insert(id.clone(), Person { name: label(name)? });
+                let has_secret = |fingerprint: &Fingerprint| {
+                    keys.iter()
+                        .any(|key| key.fingerprint == *fingerprint && key.has_secret)
+                };
+                assign_keys(catalog, &id, &assigned, has_secret)?;
             }
             Edit::RemovePerson { id } => {
                 catalog.people.remove(&id);
@@ -381,4 +445,86 @@ pub fn record_export(fingerprint: &str, action: &str) -> Result<()> {
         Ok(())
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::{Catalog, Identity, assign_keys};
+    use kryptopass_keyring::Fingerprint;
+
+    fn fingerprint(digit: char) -> Fingerprint {
+        Fingerprint::parse(&digit.to_string().repeat(40)).unwrap()
+    }
+
+    #[test]
+    fn keys_are_assigned_and_lose_a_verification_from_another_person() {
+        let mut catalog = Catalog::default();
+        catalog.identities.insert(
+            fingerprint('a').to_string(),
+            Identity {
+                person: Some("old".to_owned()),
+                verified_at: Some(7),
+                verified_user_ids: vec!["Ada".to_owned()],
+                ..Identity::default()
+            },
+        );
+        assign_keys(
+            &mut catalog,
+            "new",
+            &[fingerprint('a'), fingerprint('b')],
+            |_| false,
+        )
+        .expect("assigned");
+        for digit in ['a', 'b'] {
+            let identity = &catalog.identities[&fingerprint(digit).to_string()];
+            assert_eq!(identity.person.as_deref(), Some("new"));
+            assert_eq!(identity.verified_at, None);
+            assert!(identity.verified_user_ids.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_key_already_with_the_person_keeps_its_verification() {
+        let mut catalog = Catalog::default();
+        catalog.identities.insert(
+            fingerprint('a').to_string(),
+            Identity {
+                person: Some("same".to_owned()),
+                verified_at: Some(7),
+                ..Identity::default()
+            },
+        );
+        assign_keys(&mut catalog, "same", &[fingerprint('a')], |_| false).expect("assigned");
+        assert_eq!(
+            catalog.identities[&fingerprint('a').to_string()].verified_at,
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn own_keys_are_refused_and_nothing_changes() {
+        let mut catalog = Catalog::default();
+        let result = assign_keys(
+            &mut catalog,
+            "someone",
+            &[fingerprint('a'), fingerprint('b')],
+            |fingerprint| *fingerprint == fingerprint_b(),
+        );
+        assert!(result.is_err());
+        assert!(catalog.identities.is_empty(), "all or none");
+
+        catalog.identities.insert(
+            fingerprint('c').to_string(),
+            Identity {
+                own: Some(true),
+                ..Identity::default()
+            },
+        );
+        assert!(assign_keys(&mut catalog, "someone", &[fingerprint('c')], |_| false).is_err());
+    }
+
+    fn fingerprint_b() -> Fingerprint {
+        fingerprint('b')
+    }
 }
