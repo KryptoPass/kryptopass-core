@@ -61,6 +61,13 @@ pub(super) fn describe(error: &Error) -> String {
             "Primary key %1 was created, but the encryption subkey failed: %2",
             &[value.to_string(), source.to_string()],
         ),
+        Error::SigningSubkeyFailed {
+            fingerprint: value,
+            source,
+        } => crate::i18n::trf(
+            "Primary key %1 was created, but the signing subkey failed: %2",
+            &[value.to_string(), source.to_string()],
+        ),
         Error::MalformedRevocation(_) => {
             crate::i18n::tr("The revocation certificate does not have a valid format.")
         }

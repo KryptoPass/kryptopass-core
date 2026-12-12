@@ -77,6 +77,13 @@ pub enum Error {
         #[source]
         source: Backend,
     },
+    /// The primary key and its encryption subkey exist; signing does not.
+    #[error("primary key {fingerprint} was created, but its signing subkey failed")]
+    SigningSubkeyFailed {
+        fingerprint: Fingerprint,
+        #[source]
+        source: Backend,
+    },
     #[error("malformed revocation certificate: {0}")]
     MalformedRevocation(&'static str),
     #[error("GnuPG did not confirm the result: {0}")]

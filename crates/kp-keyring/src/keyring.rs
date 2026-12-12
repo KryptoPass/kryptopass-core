@@ -137,8 +137,10 @@ impl Keyring {
 
     // Vault lifecycle
 
-    /// Creates a sign+certify primary key plus an encryption subkey, both
-    /// with the same expiry.
+    /// Creates an Ed25519 primary key that only certifies, plus a Cv25519
+    /// encryption subkey and an Ed25519 signing subkey, all with the same
+    /// expiry. The algorithms are explicit: GnuPG's "default" is RSA 3072
+    /// before 2.3, and [`crate::MINIMUM_GNUPG`] is older.
     #[instrument(
         level = "debug",
         skip(self, user_id),
@@ -147,11 +149,11 @@ impl Keyring {
     pub fn create_key(&self, user_id: &UserId, expiry: Expiry) -> Result<Fingerprint> {
         let expires = expiry.duration()?;
         let mut session = self.session()?;
-        let primary_flags = with_expiry(CreateKeyFlags::SIGN | CreateKeyFlags::CERT, expiry);
+        let primary_flags = with_expiry(CreateKeyFlags::CERT, expiry);
         let fingerprint = {
             let generated = session
                 .context
-                .create_key_with_flags(user_id.as_str(), "default", expires, primary_flags)
+                .create_key_with_flags(user_id.as_str(), SIGNING_ALGORITHM, expires, primary_flags)
                 .map_err(gpg(Step::CreateKey))?;
             generated
                 .fingerprint()
@@ -164,7 +166,7 @@ impl Keyring {
             Error::Unconfirmed(Unconfirmed::CreatedKeyMissing(fingerprint.clone()))
         })?;
         backend::require_own_primary(&key, &fingerprint)?;
-        // GnuPG's "default" algorithm may already add an encryption subkey.
+        // The vault needs encryption most, so that subkey comes first.
         let has_encryption = key
             .subkeys()
             .skip(1)
@@ -174,12 +176,33 @@ impl Keyring {
                 .context
                 .create_subkey_with_flags(
                     &key,
-                    "default",
+                    ENCRYPTION_ALGORITHM,
                     expires,
                     with_expiry(CreateKeyFlags::ENCR, expiry),
                 )
                 .map_err(|error| match gpg(Step::AddSubkey)(error) {
                     Error::Gpg { source, .. } => Error::EncryptionSubkeyFailed {
+                        fingerprint: fingerprint.clone(),
+                        source,
+                    },
+                    other => other,
+                })?;
+        }
+        let has_signing = key
+            .subkeys()
+            .skip(1)
+            .any(|subkey| subkey.can_sign() && !subkey.is_revoked());
+        if !has_signing {
+            session
+                .context
+                .create_subkey_with_flags(
+                    &key,
+                    SIGNING_ALGORITHM,
+                    expires,
+                    with_expiry(CreateKeyFlags::SIGN, expiry),
+                )
+                .map_err(|error| match gpg(Step::AddSubkey)(error) {
+                    Error::Gpg { source, .. } => Error::SigningSubkeyFailed {
                         fingerprint: fingerprint.clone(),
                         source,
                     },
@@ -520,17 +543,17 @@ impl Keyring {
         expiry: Expiry,
     ) -> Result<()> {
         let expires = expiry.duration()?;
-        let flags = match usage {
-            SubkeyUsage::Encrypt => CreateKeyFlags::ENCR,
-            SubkeyUsage::Sign => CreateKeyFlags::SIGN,
-            SubkeyUsage::Authenticate => CreateKeyFlags::AUTH,
+        let (flags, algorithm) = match usage {
+            SubkeyUsage::Encrypt => (CreateKeyFlags::ENCR, ENCRYPTION_ALGORITHM),
+            SubkeyUsage::Sign => (CreateKeyFlags::SIGN, SIGNING_ALGORITHM),
+            SubkeyUsage::Authenticate => (CreateKeyFlags::AUTH, SIGNING_ALGORITHM),
         };
         let mut session = self.session()?;
         let key = session.require(fingerprint)?;
         backend::require_own_primary(&key, fingerprint)?;
         session
             .context
-            .create_subkey_with_flags(&key, "default", expires, with_expiry(flags, expiry))
+            .create_subkey_with_flags(&key, algorithm, expires, with_expiry(flags, expiry))
             .map(drop)
             .map_err(gpg(Step::AddSubkey))?;
         info!(
@@ -848,6 +871,12 @@ fn collect(mut keys: gpgme::context::Keys<'_>) -> Result<Vec<KeyInfo>> {
     keys.finish().map_err(gpg(Step::ListKeys))?;
     Ok(result)
 }
+
+/// Certification, signing and authentication keys. A subkey may use another
+/// algorithm than its primary, so this also holds for older RSA primaries.
+const SIGNING_ALGORITHM: &str = "ed25519";
+/// Encryption subkeys.
+const ENCRYPTION_ALGORITHM: &str = "cv25519";
 
 fn with_expiry(flags: CreateKeyFlags, expiry: Expiry) -> CreateKeyFlags {
     if expiry.is_never() {

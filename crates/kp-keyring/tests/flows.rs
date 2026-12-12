@@ -247,6 +247,35 @@ fn local_certifications_never_leave_the_keyring() {
     );
 }
 
+/// A new key separates roles: an Ed25519 primary that only certifies, a
+/// Cv25519 encryption subkey and an Ed25519 signing subkey.
+#[test]
+fn new_keys_use_modern_algorithms_and_separate_roles() {
+    let home = GnupgHome::new();
+    let fingerprint = home.create("Ada <ada@example.org>");
+    let key = home.key(&fingerprint);
+    let (primary, subkeys) = key.subkeys.split_first().expect("primary key");
+    assert_eq!(primary.algorithm, "ed25519", "{primary:?}");
+    assert!(
+        primary.can_certify && !primary.can_sign && !primary.can_encrypt,
+        "{primary:?}"
+    );
+    assert_eq!(subkeys.len(), 2, "{subkeys:?}");
+    assert!(
+        subkeys
+            .iter()
+            .any(|subkey| subkey.can_encrypt && !subkey.can_sign && subkey.algorithm == "cv25519"),
+        "{subkeys:?}"
+    );
+    assert!(
+        subkeys
+            .iter()
+            .any(|subkey| subkey.can_sign && !subkey.can_encrypt && subkey.algorithm == "ed25519"),
+        "{subkeys:?}"
+    );
+    assert!(key.can_sign && key.can_encrypt && key.can_certify);
+}
+
 /// Pressing Cancel in pinentry is its own outcome and leaves no half key.
 #[test]
 fn cancelled_pinentry_is_reported_and_creates_nothing() {
