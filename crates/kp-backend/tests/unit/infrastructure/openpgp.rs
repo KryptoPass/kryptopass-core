@@ -167,3 +167,20 @@ fn isolated_gpg_roundtrip() -> Result<()> {
     ensure!(adapter.decrypt(&ciphertext)?.as_slice() == plaintext.as_bytes());
     Ok(())
 }
+
+#[test]
+fn user_dismissal_codes_are_recognized() {
+    for dismissal in [
+        gpgme::Error::CANCELED,
+        gpgme::Error::FULLY_CANCELED,
+        gpgme::Error::ASS_CANCELED,
+        gpgme::Error::ECANCELED,
+        gpgme::Error::NOT_CONFIRMED,
+    ] {
+        assert!(
+            super::is_user_dismissal(&dismissal),
+            "{dismissal:?} should be treated as a user dismissal"
+        );
+    }
+    assert!(!super::is_user_dismissal(&gpgme::Error::GENERAL));
+}

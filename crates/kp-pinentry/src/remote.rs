@@ -15,6 +15,10 @@ use crate::proxy::Prompt;
 /// dialog opens. A person has to read and decide within it.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long the app has to answer the local-dialog identification. The app
+/// answers it immediately, without involving the phone.
+const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// gpg-error codes with the pinentry source (5 << 24), as pinentry sends them.
 const NOT_CONFIRMED: &str = "ERR 83886194 Not confirmed <Pinentry>\n";
 const CANCELED: &str = "ERR 83886179 Operation cancelled <Pinentry>\n";
@@ -34,6 +38,28 @@ impl Remote {
     pub fn cancel(self) {
         let _ = self.canceller.shutdown(std::net::Shutdown::Both);
     }
+}
+
+/// Whether the app confirms that this prompt came from a `gpg` it launched.
+/// The nonce is peeked at, not consumed, so the approval request can still use
+/// it. Any failure is a "no": the local dialog falls back to the process name.
+pub fn identify(prompt: &Prompt) -> bool {
+    let Some(user_data) = prompt.user_data.as_deref() else {
+        return false;
+    };
+    let request = Request {
+        kind: Kind::Identify,
+        key: prompt.key.clone(),
+        description: String::new(),
+        title: None,
+        owner: None,
+        retry: false,
+        user_data: Some(user_data.to_owned()),
+    };
+    matches!(
+        kryptopass_approval::ask(&request, IDENTIFY_TIMEOUT),
+        Ok(Decision::Approved)
+    )
 }
 
 /// Sends the prompt to the app; its answer arrives later as
@@ -71,6 +97,7 @@ pub fn start(prompt: &Prompt, number: u64, events: Sender<Event>) -> Option<Remo
         title: prompt.title.clone(),
         owner: prompt.owner.clone(),
         retry: prompt.retry,
+        user_data: prompt.user_data.clone(),
     };
     let asking = match kryptopass_approval::begin(&request) {
         Ok(asking) => asking,

@@ -17,8 +17,14 @@ use crate::{log, remote};
 /// without a connected phone answers "unavailable" well within it.
 const QUICK_ANSWER: Duration = Duration::from_millis(300);
 
-/// Added to the local dialog while the phone can also answer.
-const PHONE_HINT: &str = "%0A%0ATambién puedes responder en tu teléfono.";
+/// Added to the local dialog while the phone can also answer. Joined to the
+/// other parts with a single blank line, so it carries no leading separator.
+/// English source; translated with the app's catalog where it is shown.
+const PHONE_HINT: &str = kryptopass_approval::tr_noop("You can also answer on your phone.");
+
+/// Window title used when gpg-agent did not send one, so pinentry does not
+/// invent `[pid]@host (command...)`.
+const LOCAL_TITLE: &str = "KryptoPass";
 
 /// Longest argument text copied into the log.
 const LOG_ARGUMENT: usize = 300;
@@ -30,6 +36,13 @@ pub struct Prompt {
     pub owner: Option<String>,
     pub description: String,
     pub title: Option<String>,
+    /// `OPTION pinentry-user-data=...`: one-shot nonce from the KryptoPass
+    /// process that launched `gpg`, forwarded to the app for verification.
+    pub user_data: Option<String>,
+    /// A caller label already verified for this prompt (or a retry of it).
+    /// Cleared by `RESET` or by a new key/nonce, so it cannot outlive the
+    /// operation it was verified for.
+    trusted_label: Option<String>,
     /// gpg-agent set an error: the previous answer was wrong.
     pub retry: bool,
     /// gpg-agent wants the passphrase twice: a new one is being chosen.
@@ -47,17 +60,32 @@ impl Prompt {
         let argument = String::from_utf8_lossy(command.argument()).into_owned();
         match keyword.as_str() {
             "SETKEYINFO" => {
-                self.key =
-                    (!argument.is_empty() && argument != "--clear").then(|| argument.clone());
+                let key = (!argument.is_empty() && argument != "--clear").then(|| argument.clone());
+                if self.key != key {
+                    self.trusted_label = None;
+                }
+                self.key = key;
             }
             "SETDESC" => self.description = argument.clone(),
             "SETTITLE" => self.title = (!argument.is_empty()).then(|| argument.clone()),
             "SETERROR" => self.retry = !argument.is_empty(),
             "SETREPEAT" => self.repeat = true,
+            "RESET" => self.clear(),
             "OPTION" => {
-                if let Some(owner) = argument.strip_prefix("owner=") {
-                    self.owner = Some(owner.to_owned());
-                } else if argument == "allow-external-password-cache" {
+                let (name, value) = split_option(&argument);
+                if name.eq_ignore_ascii_case("owner") {
+                    self.owner = value.map(str::to_owned);
+                } else if name.eq_ignore_ascii_case("pinentry-user-data") {
+                    let value = value.filter(|value| !value.is_empty()).map(str::to_owned);
+                    if self.user_data != value {
+                        self.trusted_label = None;
+                    }
+                    self.user_data = value;
+                } else if name.eq_ignore_ascii_case("lc-messages") {
+                    if let Some(locale) = value {
+                        crate::i18n::set_messages_locale(locale);
+                    }
+                } else if name.eq_ignore_ascii_case("allow-external-password-cache") {
                     self.external_cache = true;
                 }
             }
@@ -88,6 +116,20 @@ impl Prompt {
         )
     }
 
+    /// `RESET` starts a new prompt; nothing from the previous one survives,
+    /// including a label that was verified with the previous nonce.
+    fn clear(&mut self) {
+        self.key = None;
+        self.owner = None;
+        self.description.clear();
+        self.title = None;
+        self.user_data = None;
+        self.retry = false;
+        self.repeat = false;
+        self.external_cache = false;
+        self.trusted_label = None;
+    }
+
     /// The command is over; per-prompt state starts clean for the next one.
     fn finish(&mut self) {
         if matches!(self.last_command.as_str(), "GETPIN" | "CONFIRM" | "MESSAGE") {
@@ -116,8 +158,14 @@ pub fn run(
             return Ok(());
         };
         prompt.observe(&command);
-        fallback.remember(&command);
         log::write(format_args!("agent> {}", describe(&command, false)));
+        // The nonce is for the app, not for the fallback: answer it here so it
+        // is neither forwarded nor replayed when the fallback restarts.
+        if is_user_data_option(&command) {
+            send(agent_out, &Line::from_bytes(b"OK\n"))?;
+            continue;
+        }
+        fallback.remember(&command);
         if matches!(
             prompt.last_command.as_str(),
             "GETPIN" | "CONFIRM" | "MESSAGE"
@@ -127,7 +175,13 @@ pub fn run(
         if prompt.is_question() {
             number += 1;
             question(
-                &command, &prompt, number, agent_in, agent_out, fallback, events,
+                &command,
+                &mut prompt,
+                number,
+                agent_in,
+                agent_out,
+                fallback,
+                events,
             )?;
             prompt.finish();
             continue;
@@ -146,13 +200,22 @@ pub fn run(
 /// answer wins and the other is withdrawn.
 fn question(
     command: &Line,
-    prompt: &Prompt,
+    prompt: &mut Prompt,
     number: u64,
     agent_in: &mut impl BufRead,
     agent_out: &mut impl Write,
     fallback: &mut Fallback,
     events: &Receiver<Event>,
 ) -> io::Result<()> {
+    // Identify before the approval request, because that one consumes the
+    // one-shot nonce. A verified label is cached for retries of the same
+    // prompt, until RESET or a different key/nonce arrives.
+    let trusted =
+        prompt.trusted_label.is_some() || (prompt.user_data.is_some() && remote::identify(prompt));
+    if trusted && prompt.trusted_label.is_none() {
+        // Same text the phone shows: only a vault unlock issues nonces.
+        prompt.trusted_label = Some(crate::i18n::tr(kryptopass_approval::TRUSTED_UNLOCK_LABEL));
+    }
     let mut pending = remote::start(prompt, number, fallback.events());
     if let Some(asked) = pending.take() {
         match wait_remote(events, fallback, asked.number, QUICK_ANSWER) {
@@ -169,18 +232,135 @@ fn question(
     let hinted = pending.is_some();
     if hinted {
         log::write("remote: the phone may answer; local dialog opens too");
-        set_description(
-            fallback,
-            events,
-            &format!("{}{PHONE_HINT}", prompt.description),
-        )?;
+    }
+    // The backend inspects the owner for the phone request; the pinentry is a
+    // separate process, so it inspects it again to describe the local dialog.
+    let caller_summary = prompt.trusted_label.clone().or_else(|| {
+        prompt
+            .owner
+            .as_deref()
+            .and_then(kryptopass_approval::caller::inspect_owner)
+            .map(|context| context.summary_with(crate::i18n::tr))
+    });
+    let mut title_modified = false;
+    if prompt.title.is_none() {
+        set_title(fallback, events, LOCAL_TITLE)?;
+        title_modified = true;
+    }
+    let hint = hinted.then(|| kryptopass_approval::escape(&crate::i18n::tr(PHONE_HINT)));
+    let mut description_modified = false;
+    if let Some(description) = augmented_description(
+        &prompt.description,
+        caller_summary.as_deref(),
+        hint.as_deref(),
+    ) {
+        set_description(fallback, events, &description)?;
+        description_modified = true;
     }
     fallback.write(command.bytes())?;
     relay(agent_in, agent_out, fallback, events, prompt, &mut pending)?;
-    if hinted && fallback.is_running() {
+    if description_modified && fallback.is_running() {
         set_description(fallback, events, &prompt.description)?;
     }
+    if title_modified && fallback.is_running() {
+        set_title(fallback, events, "")?;
+    }
     Ok(())
+}
+
+/// Assuan limits one `SETDESC <text>\\n` command to 980 bytes.
+const MAX_SETDESC_COMMAND: usize = 980;
+/// Room left for the description inside that command.
+const MAX_SETDESC_TEXT: usize = MAX_SETDESC_COMMAND - "SETDESC ".len() - 1;
+
+/// Builds the local dialog description with the caller summary and, when the
+/// phone may answer, the hint. Returns `None` when there is nothing to add or
+/// when even the truncated description would not fit.
+/// `hint` is already an Assuan-escaped text, or `None` when the phone cannot answer.
+fn augmented_description(
+    description: &str,
+    caller: Option<&str>,
+    hint: Option<&str>,
+) -> Option<String> {
+    let description = trim_trailing_breaks(description);
+    let escaped_caller = caller
+        .map(kryptopass_approval::escape)
+        .filter(|text| !text.is_empty());
+    if escaped_caller.is_none() && hint.is_none() {
+        return None;
+    }
+
+    if let Some(caller) = escaped_caller.as_deref() {
+        let augmented = join_parts(&[description, caller, hint.unwrap_or("")]);
+        if augmented.len() <= MAX_SETDESC_TEXT {
+            return Some(augmented);
+        }
+    }
+
+    if let Some(hint) = hint {
+        let without_caller = join_parts(&[description, hint]);
+        if without_caller.len() <= MAX_SETDESC_TEXT {
+            return Some(without_caller);
+        }
+
+        // Truncate the original description without splitting an Assuan %XX
+        // escape, leaving room for the separator and the hint.
+        let separator = "%0A%0A";
+        let budget = MAX_SETDESC_TEXT
+            .saturating_sub(hint.len())
+            .saturating_sub(separator.len());
+        let truncated = trim_trailing_breaks(truncate_without_escape(description, budget));
+        let text = join_parts(&[truncated, hint]);
+        return (text.len() <= MAX_SETDESC_TEXT).then_some(text);
+    }
+
+    None
+}
+
+/// Joins non-empty Assuan fragments with exactly one blank line, so a
+/// description that already ends in `%0A` does not leave a hole in the dialog.
+fn join_parts(parts: &[&str]) -> String {
+    let mut joined = String::new();
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        if !joined.is_empty() {
+            joined.push_str("%0A%0A");
+        }
+        joined.push_str(part);
+    }
+    joined
+}
+
+/// Removes trailing Assuan line breaks (`%0A`/`%0D`, either hex case).
+fn trim_trailing_breaks(mut text: &str) -> &str {
+    loop {
+        let stripped = text
+            .strip_suffix("%0A")
+            .or_else(|| text.strip_suffix("%0a"))
+            .or_else(|| text.strip_suffix("%0D"))
+            .or_else(|| text.strip_suffix("%0d"));
+        match stripped {
+            Some(rest) => text = rest,
+            None => return text,
+        }
+    }
+}
+
+/// Truncates at a UTF-8 boundary and backs off a trailing partial `%XX`.
+fn truncate_without_escape(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let bytes = text.as_bytes();
+    if end >= 1 && bytes[end - 1] == b'%' {
+        end -= 1;
+    } else if end >= 2 && bytes[end - 2] == b'%' && bytes[end - 1].is_ascii_hexdigit() {
+        end -= 2;
+    }
+    &text[..end]
 }
 
 /// Waits up to `timeout` for the answer to remote request `number`.
@@ -214,6 +394,17 @@ fn set_description(
     description: &str,
 ) -> io::Result<()> {
     fallback.write(format!("SETDESC {description}\n").as_bytes())?;
+    fallback.read_reply(events)?;
+    Ok(())
+}
+
+/// Sends a window title to the fallback only; an empty title clears it.
+fn set_title(fallback: &mut Fallback, events: &Receiver<Event>, title: &str) -> io::Result<()> {
+    if title.is_empty() {
+        fallback.write(b"SETTITLE\n")?;
+    } else {
+        fallback.write(format!("SETTITLE {title}\n").as_bytes())?;
+    }
     fallback.read_reply(events)?;
     Ok(())
 }
@@ -300,6 +491,33 @@ fn send(out: &mut impl Write, line: &Line) -> io::Result<()> {
     out.flush()
 }
 
+/// Splits an Assuan option into its name and value. GnuPG uses `=`, but a
+/// space is accepted too so a malformed nonce is still recognized and hidden.
+fn split_option(argument: &str) -> (&str, Option<&str>) {
+    if let Some((name, value)) = argument.split_once('=') {
+        (name, Some(value))
+    } else if let Some((name, value)) = argument.split_once(' ') {
+        (name, Some(value))
+    } else {
+        (argument, None)
+    }
+}
+
+/// `OPTION pinentry-user-data[=...]`, in any case: the one option the proxy
+/// must consume itself instead of passing to the fallback.
+fn is_user_data_argument(argument: &[u8]) -> bool {
+    const NAME: &[u8] = b"pinentry-user-data";
+    argument == NAME
+        || (argument
+            .get(..NAME.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(NAME))
+            && matches!(argument.get(NAME.len()), Some(&b'=') | Some(&b' ')))
+}
+
+fn is_user_data_option(command: &Line) -> bool {
+    command.keyword() == "OPTION" && is_user_data_argument(command.argument())
+}
+
 /// A loggable form of a line. Data lines and inquiry arguments can hold a
 /// passphrase (`D <pin>`, `INQUIRE QUALITY <pin>`), so only their length shows.
 fn describe(line: &Line, public_data: bool) -> String {
@@ -307,6 +525,9 @@ fn describe(line: &Line, public_data: bool) -> String {
     let argument = line.argument();
     match keyword.as_str() {
         "D" if !public_data => format!("D <{} bytes hidden>", argument.len()),
+        "OPTION" if is_user_data_argument(argument) => {
+            "OPTION pinentry-user-data=<hidden>".to_owned()
+        }
         "INQUIRE" => {
             let what = argument.split(|byte| *byte == b' ').next().unwrap_or(&[]);
             format!(
@@ -324,5 +545,155 @@ fn describe(line: &Line, public_data: bool) -> String {
             };
             format!("{keyword} {}{cut}", String::from_utf8_lossy(shown))
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::{
+        MAX_SETDESC_TEXT, PHONE_HINT, Prompt, augmented_description, describe, is_user_data_option,
+        truncate_without_escape,
+    };
+    use crate::assuan::Line;
+
+    #[test]
+    fn option_user_data_is_captured_and_redacted() {
+        let mut prompt = Prompt::default();
+        prompt.observe(&Line::from_bytes(b"OPTION pinentry-user-data=feedface\n"));
+        assert_eq!(prompt.user_data.as_deref(), Some("feedface"));
+        let line = Line::from_bytes(b"OPTION pinentry-user-data=feedface\n");
+        let described = describe(&line, false);
+        assert_eq!(described, "OPTION pinentry-user-data=<hidden>");
+        assert!(!described.contains("feedface"));
+    }
+
+    #[test]
+    fn empty_user_data_clears_the_token() {
+        let mut prompt = Prompt::default();
+        prompt.observe(&Line::from_bytes(b"OPTION pinentry-user-data=feedface\n"));
+        prompt.observe(&Line::from_bytes(b"OPTION pinentry-user-data=\n"));
+        assert_eq!(prompt.user_data, None);
+    }
+
+    #[test]
+    fn reset_clears_prompt_state() {
+        let mut prompt = Prompt::default();
+        prompt.observe(&Line::from_bytes(
+            b"SETKEYINFO n/0123456789abcdef0123456789abcdef01234567\n",
+        ));
+        prompt.observe(&Line::from_bytes(b"SETDESC Hola\n"));
+        prompt.observe(&Line::from_bytes(b"SETTITLE Titulo\n"));
+        prompt.observe(&Line::from_bytes(b"OPTION pinentry-user-data=feedface\n"));
+        prompt.observe(&Line::from_bytes(b"SETERROR mala\n"));
+        prompt.trusted_label = Some("KryptoPass".to_owned());
+        prompt.observe(&Line::from_bytes(b"RESET\n"));
+        assert!(prompt.key.is_none());
+        assert!(prompt.owner.is_none());
+        assert!(prompt.description.is_empty());
+        assert!(prompt.title.is_none());
+        assert!(prompt.user_data.is_none());
+        assert!(!prompt.retry);
+        assert!(prompt.trusted_label.is_none());
+    }
+
+    #[test]
+    fn changing_the_nonce_invalidates_the_verified_label() {
+        let mut prompt = Prompt::default();
+        prompt.observe(&Line::from_bytes(b"OPTION pinentry-user-data=uno\n"));
+        prompt.trusted_label = Some("KryptoPass".to_owned());
+        prompt.observe(&Line::from_bytes(b"OPTION pinentry-user-data=dos\n"));
+        assert!(prompt.trusted_label.is_none());
+    }
+
+    #[test]
+    fn same_nonce_keeps_the_verified_label() {
+        let mut prompt = Prompt::default();
+        prompt.observe(&Line::from_bytes(b"OPTION pinentry-user-data=uno\n"));
+        prompt.trusted_label = Some("KryptoPass".to_owned());
+        prompt.observe(&Line::from_bytes(b"OPTION pinentry-user-data=uno\n"));
+        assert_eq!(prompt.trusted_label.as_deref(), Some("KryptoPass"));
+    }
+
+    #[test]
+    fn user_data_option_is_recognized_case_insensitively() {
+        let option = Line::from_bytes(b"OPTION PinEntry-User-Data=feedface\n");
+        assert!(is_user_data_option(&option));
+        assert_eq!(
+            describe(&option, false),
+            "OPTION pinentry-user-data=<hidden>"
+        );
+        let clear = Line::from_bytes(b"option pinentry-user-data\n");
+        assert!(is_user_data_option(&clear));
+    }
+
+    #[test]
+    fn caller_summary_fits_without_hint() {
+        let text = augmented_description("Firmar", Some("Git quiere firmar datos"), None)
+            .expect("caller fits");
+        assert_eq!(text, "Firmar%0A%0AGit quiere firmar datos");
+        assert!(text.len() <= MAX_SETDESC_TEXT);
+    }
+
+    #[test]
+    fn empty_description_has_no_leading_separator() {
+        let text = augmented_description("", Some("Git"), None).expect("caller fits");
+        assert_eq!(text, "Git");
+    }
+
+    #[test]
+    fn hint_is_appended_only_when_requested() {
+        let hinted = augmented_description("Firmar", Some("Git"), Some(PHONE_HINT)).expect("fits");
+        assert_eq!(hinted, format!("Firmar%0A%0AGit%0A%0A{PHONE_HINT}"));
+        let plain = augmented_description("Firmar", Some("Git"), None).expect("fits");
+        assert!(!plain.contains("phone"));
+    }
+
+    #[test]
+    fn trailing_breaks_do_not_leave_a_hole() {
+        for description in ["Firmar%0A", "Firmar%0A%0A", "Firmar%0D%0A"] {
+            let text = augmented_description(description, Some("Git"), None).expect("fits");
+            assert_eq!(text, "Firmar%0A%0AGit", "{description}");
+        }
+    }
+
+    #[test]
+    fn hint_gets_exactly_one_separator() {
+        let text = augmented_description("Firmar%0A", Some("Git"), Some(PHONE_HINT)).expect("fits");
+        assert_eq!(text, format!("Firmar%0A%0AGit%0A%0A{PHONE_HINT}"));
+    }
+
+    #[test]
+    fn caller_is_dropped_before_the_hint() {
+        let description = "d".repeat(MAX_SETDESC_TEXT - "%0A%0A".len() - PHONE_HINT.len());
+        let text =
+            augmented_description(&description, Some("Git"), Some(PHONE_HINT)).expect("hint fits");
+        assert_eq!(text, format!("{description}%0A%0A{PHONE_HINT}"));
+        assert!(!text.contains("Git"));
+    }
+
+    #[test]
+    fn nothing_changes_without_caller_or_hint() {
+        assert_eq!(augmented_description("Firmar", None, None), None);
+        assert_eq!(augmented_description("Firmar", Some(""), None), None);
+    }
+
+    #[test]
+    fn oversized_description_truncates_without_splitting_escapes() {
+        let description = format!("{}%41", "d".repeat(MAX_SETDESC_TEXT));
+        let text = augmented_description(&description, None, Some(PHONE_HINT))
+            .expect("truncated hint fits");
+        assert!(text.len() <= MAX_SETDESC_TEXT);
+        assert!(text.ends_with(PHONE_HINT));
+        let prefix = text
+            .strip_suffix(&format!("%0A%0A{PHONE_HINT}"))
+            .expect("hint suffix");
+        assert!(!prefix.ends_with('%'));
+    }
+
+    #[test]
+    fn truncate_keeps_utf8_boundaries() {
+        assert_eq!(truncate_without_escape("aé", 2), "a");
+        assert_eq!(truncate_without_escape("aé", 3), "aé");
     }
 }

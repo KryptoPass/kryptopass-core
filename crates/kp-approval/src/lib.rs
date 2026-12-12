@@ -15,6 +15,17 @@ use zeroize::{Zeroize, Zeroizing};
 mod server;
 pub use server::{Server, start};
 
+pub mod caller;
+pub use caller::{
+    CallerAction, CallerContext, CallerContext as Caller, RiskLevel, inspect_owner, tr_noop,
+};
+
+/// Shown, on the phone and in the local dialog, when a verified
+/// `PINENTRY_USER_DATA` nonce proves KryptoPass itself started the `gpg`.
+/// Vault unlock is the only operation that issues nonces, so the pinentry, which
+/// only learns "verified", can name it too. English source; translate where shown.
+pub const TRUSTED_UNLOCK_LABEL: &str = tr_noop("KryptoPass wants to unlock your vault");
+
 /// The application whose socket both sides use.
 pub const APP_ID: &str = env!("KP_APPROVAL_APP_ID");
 
@@ -27,6 +38,9 @@ pub enum Kind {
     Confirm,
     /// gpg-agent asks for a passphrase (`GETPIN`).
     Passphrase,
+    /// The pinentry asks whether a `PINENTRY_USER_DATA` nonce belongs to an
+    /// operation this app started. Answered immediately, without a phone.
+    Identify,
 }
 
 impl Kind {
@@ -34,13 +48,14 @@ impl Kind {
         match self {
             Kind::Confirm => "confirm",
             Kind::Passphrase => "passphrase",
+            Kind::Identify => "identify",
         }
     }
 }
 
 /// What gpg-agent said about the prompt. Text fields keep gpg-agent's Assuan
 /// escapes (`%0A`, `%25`); [`unescape`] turns them into display text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub kind: Kind,
     /// `SETKEYINFO`: `n/<keygrip>`, `s/<keygrip>` (SSH) or `u/<id>`.
@@ -53,6 +68,25 @@ pub struct Request {
     pub owner: Option<String>,
     /// gpg-agent rejected the previous answer (`SETERROR`).
     pub retry: bool,
+    /// `OPTION pinentry-user-data=...`: the one-shot nonce KryptoPass put in
+    /// the environment of the `gpg` process it launched. Treated as a bearer
+    /// token, so it is redacted from `Debug` and never logged.
+    pub user_data: Option<String>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Request")
+            .field("kind", &self.kind)
+            .field("key", &self.key)
+            .field("description", &self.description)
+            .field("title", &self.title)
+            .field("owner", &self.owner)
+            .field("retry", &self.retry)
+            .field("user_data", &self.user_data.as_ref().map(|_| "<hidden>"))
+            .finish()
+    }
 }
 
 /// The answer. A passphrase is wiped when dropped.
@@ -123,7 +157,7 @@ pub fn begin(request: &Request) -> io::Result<Asking> {
     }
     let mut stream = std::os::unix::net::UnixStream::connect(&path)?;
     stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-    write_frame(&mut stream, &encode_request(request)?)?;
+    write_frame(&mut stream, encode_request(request)?.as_slice())?;
     Ok(Asking { stream })
 }
 
@@ -132,16 +166,16 @@ pub fn ask(request: &Request, timeout: std::time::Duration) -> io::Result<Decisi
     begin(request)?.finish(timeout)
 }
 
-pub(crate) fn encode_request(request: &Request) -> io::Result<Vec<u8>> {
-    let mut body = format!("{MAGIC}\nkind {}\n", request.kind.name());
+pub(crate) fn encode_request(request: &Request) -> io::Result<Zeroizing<Vec<u8>>> {
+    let mut body = Zeroizing::new(format!("{MAGIC}\nkind {}\n", request.kind.name()).into_bytes());
     let mut field = |name: &str, value: &str| -> io::Result<()> {
         if value.contains(['\n', '\r']) {
             return Err(invalid("a request field contains a line break"));
         }
-        body.push_str(name);
-        body.push(' ');
-        body.push_str(value);
-        body.push('\n');
+        body.extend_from_slice(name.as_bytes());
+        body.push(b' ');
+        body.extend_from_slice(value.as_bytes());
+        body.push(b'\n');
         Ok(())
     };
     if let Some(key) = &request.key {
@@ -153,11 +187,14 @@ pub(crate) fn encode_request(request: &Request) -> io::Result<Vec<u8>> {
     if let Some(owner) = &request.owner {
         field("owner", owner)?;
     }
+    if let Some(user_data) = &request.user_data {
+        field("user_data", user_data)?;
+    }
     if request.retry {
         field("retry", "1")?;
     }
     field("description", &request.description)?;
-    Ok(body.into_bytes())
+    Ok(body)
 }
 
 pub(crate) fn decode_request(body: &[u8]) -> io::Result<Request> {
@@ -173,6 +210,7 @@ pub(crate) fn decode_request(body: &[u8]) -> io::Result<Request> {
         title: None,
         owner: None,
         retry: false,
+        user_data: None,
     };
     let mut kind = None;
     for line in lines {
@@ -182,12 +220,16 @@ pub(crate) fn decode_request(body: &[u8]) -> io::Result<Request> {
                 kind = Some(match value {
                     "confirm" => Kind::Confirm,
                     "passphrase" => Kind::Passphrase,
+                    "identify" => Kind::Identify,
                     _ => return Err(invalid("unknown request kind")),
                 })
             }
             "key" => request.key = Some(value.to_owned()),
             "title" => request.title = Some(value.to_owned()),
             "owner" => request.owner = Some(value.to_owned()),
+            "user_data" => {
+                request.user_data = (!value.is_empty()).then(|| value.to_owned());
+            }
             "retry" => request.retry = value == "1",
             "description" => request.description = value.to_owned(),
             // Newer pinentries may add fields; ignore what this side does not know.
@@ -270,6 +312,124 @@ pub fn unescape(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Encodes `%`, `\r` and `\n` as Assuan escapes; the inverse of [`unescape`].
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '%' => out.push_str("%25"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            _ => out.push(character),
+        }
+    }
+    out
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::{escape, unescape};
+
+    #[test]
+    fn escape_preserves_safe_chars() {
+        assert_eq!(escape("hello world"), "hello world");
+        assert_eq!(escape("foo-bar_baz"), "foo-bar_baz");
+    }
+
+    #[test]
+    fn escape_percent() {
+        assert_eq!(escape("100%"), "100%25");
+        assert_eq!(escape("%"), "%25");
+        assert_eq!(escape("%100%"), "%25100%25");
+    }
+
+    #[test]
+    fn escape_newlines() {
+        assert_eq!(escape("a\nb"), "a%0Ab");
+        assert_eq!(escape("a\r\nb"), "a%0D%0Ab");
+        assert_eq!(escape("a\rb"), "a%0Db");
+    }
+
+    #[test]
+    fn escape_roundtrip() {
+        let original = "hello%world\ntest\reñe";
+        assert_eq!(unescape(&escape(original)), original);
+    }
+
+    #[test]
+    fn escape_empty() {
+        assert_eq!(escape(""), "");
+        assert_eq!(unescape(""), "");
+    }
+
+    #[test]
+    fn unescape_percent25() {
+        assert_eq!(unescape("%25"), "%");
+        assert_eq!(unescape("%2525"), "%25");
+    }
+
+    #[test]
+    fn unescape_crlf() {
+        assert_eq!(unescape("%0D%0A"), "\r\n");
+        assert_eq!(unescape("%0A"), "\n");
+        assert_eq!(unescape("%0D"), "\r");
+    }
+
+    #[test]
+    fn unescape_partial_invalid() {
+        assert_eq!(unescape("%0X"), "%0X");
+        assert_eq!(unescape("%ZZ"), "%ZZ");
+    }
+
+    #[test]
+    fn unescape_mixed_valid() {
+        assert_eq!(unescape("a%0Ab%25c"), "a\nb%c");
+    }
+
+    #[test]
+    fn request_user_data_roundtrips_and_stays_out_of_debug() {
+        let request = super::Request {
+            kind: super::Kind::Passphrase,
+            key: Some("n/0123456789abcdef0123456789abcdef01234567".to_owned()),
+            description: "Firmar".to_owned(),
+            title: None,
+            owner: Some("42/1000".to_owned()),
+            retry: false,
+            user_data: Some("feedfacecafebeef".to_owned()),
+        };
+        let encoded = super::encode_request(&request).expect("encode");
+        let decoded = super::decode_request(&encoded).expect("decode");
+        assert_eq!(decoded, request);
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("feedfacecafebeef"), "{debug}");
+        assert!(debug.contains("<hidden>"), "{debug}");
+    }
+
+    #[test]
+    fn request_without_user_data_still_decodes() {
+        let body = b"kryptopass-approval 1\nkind passphrase\ndescription Firmar\n";
+        let decoded = super::decode_request(body).expect("decode");
+        assert_eq!(decoded.user_data, None);
+    }
+
+    #[test]
+    fn identify_roundtrips() {
+        let request = super::Request {
+            kind: super::Kind::Identify,
+            key: Some("n/0123456789abcdef0123456789abcdef01234567".to_owned()),
+            description: String::new(),
+            title: None,
+            owner: None,
+            retry: false,
+            user_data: Some("feedfacecafebeef".to_owned()),
+        };
+        let encoded = super::encode_request(&request).expect("encode");
+        let decoded = super::decode_request(&encoded).expect("decode");
+        assert_eq!(decoded.kind, super::Kind::Identify);
+    }
 }

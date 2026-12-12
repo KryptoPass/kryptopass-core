@@ -13,12 +13,76 @@ use std::time::Duration;
 
 use kryptopass_identity::DeviceId;
 use kryptopass_protocol::{
+    APPROVAL_ACTION_GIT_COMMIT_SIGN, APPROVAL_ACTION_GIT_TAG_SIGN,
+    APPROVAL_ACTION_GPG_CHANGE_PASSPHRASE, APPROVAL_ACTION_GPG_DECRYPT,
+    APPROVAL_ACTION_GPG_DELETE_SECRET_KEY, APPROVAL_ACTION_GPG_ENCRYPT,
+    APPROVAL_ACTION_GPG_EXPORT_SECRET_KEY, APPROVAL_ACTION_GPG_SIGN,
+    APPROVAL_ACTION_REMOTE_REQUEST, APPROVAL_ACTION_SSH_AUTH, APPROVAL_ACTION_UNSPECIFIED,
     APPROVAL_APPROVED, APPROVAL_DENIED, APPROVAL_KIND_CONFIRM, APPROVAL_KIND_PASSPHRASE,
-    APPROVAL_PASSPHRASE, APPROVAL_UNAVAILABLE, proto,
+    APPROVAL_PASSPHRASE, APPROVAL_RISK_CRITICAL, APPROVAL_RISK_ELEVATED, APPROVAL_RISK_NORMAL,
+    APPROVAL_RISK_UNSPECIFIED, APPROVAL_UNAVAILABLE, MAX_APPROVAL_PROCESS_CHAIN, proto,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
+
+/// Action the approval is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApprovalAction {
+    #[default]
+    Unspecified,
+    GitCommitSign,
+    GitTagSign,
+    GpgSign,
+    GpgDecrypt,
+    GpgEncrypt,
+    GpgExportSecretKey,
+    GpgDeleteSecretKey,
+    GpgChangePassphrase,
+    SshAuth,
+    RemoteRequest,
+}
+
+/// Risk level of the approval action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApprovalRisk {
+    Unspecified,
+    #[default]
+    Normal,
+    Elevated,
+    Critical,
+}
+
+impl ApprovalAction {
+    /// Convert to the wire value used in `ApprovalRequest.action`.
+    pub const fn wire(self) -> u32 {
+        match self {
+            Self::Unspecified => APPROVAL_ACTION_UNSPECIFIED,
+            Self::GitCommitSign => APPROVAL_ACTION_GIT_COMMIT_SIGN,
+            Self::GitTagSign => APPROVAL_ACTION_GIT_TAG_SIGN,
+            Self::GpgSign => APPROVAL_ACTION_GPG_SIGN,
+            Self::GpgDecrypt => APPROVAL_ACTION_GPG_DECRYPT,
+            Self::GpgEncrypt => APPROVAL_ACTION_GPG_ENCRYPT,
+            Self::GpgExportSecretKey => APPROVAL_ACTION_GPG_EXPORT_SECRET_KEY,
+            Self::GpgDeleteSecretKey => APPROVAL_ACTION_GPG_DELETE_SECRET_KEY,
+            Self::GpgChangePassphrase => APPROVAL_ACTION_GPG_CHANGE_PASSPHRASE,
+            Self::SshAuth => APPROVAL_ACTION_SSH_AUTH,
+            Self::RemoteRequest => APPROVAL_ACTION_REMOTE_REQUEST,
+        }
+    }
+}
+
+impl ApprovalRisk {
+    /// Convert to the wire value used in `ApprovalRequest.risk`.
+    pub const fn wire(self) -> u32 {
+        match self {
+            Self::Unspecified => APPROVAL_RISK_UNSPECIFIED,
+            Self::Normal => APPROVAL_RISK_NORMAL,
+            Self::Elevated => APPROVAL_RISK_ELEVATED,
+            Self::Critical => APPROVAL_RISK_CRITICAL,
+        }
+    }
+}
 
 /// Approval extension version this implementation speaks.
 pub const APPROVAL_VERSION: u32 = 1;
@@ -35,6 +99,11 @@ pub struct ApprovalAsk {
     pub requester: String,
     pub host_name: String,
     pub expires: Duration,
+    pub action: ApprovalAction,
+    pub risk: ApprovalRisk,
+    pub actor: String,
+    pub target: String,
+    pub process_chain: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +133,7 @@ pub enum ApprovalAnswer {
 pub(crate) enum ApprovalCommand {
     Ask {
         id: [u8; 16],
-        ask: ApprovalAsk,
+        ask: Box<ApprovalAsk>,
         reply: SyncSender<ApprovalAnswer>,
         deadline: Instant,
         cancelled: Arc<AtomicBool>,
@@ -141,7 +210,7 @@ pub fn ask(ask: ApprovalAsk, peer: Option<DeviceId>) -> Option<PendingApproval> 
     commands
         .try_send(ApprovalCommand::Ask {
             id,
-            ask,
+            ask: Box::new(ask),
             reply,
             deadline,
             cancelled: cancelled.clone(),
@@ -267,6 +336,17 @@ impl ApprovalRuntime {
                         requester: truncate(ask.requester, 256),
                         host_name: truncate(ask.host_name, 128),
                         expires_in_millis: u32::try_from(expires.as_millis()).unwrap_or(120_000),
+                        action: ask.action.wire(),
+                        risk: ask.risk.wire(),
+                        actor: truncate_utf8(&ask.actor, 64),
+                        target: truncate_utf8(&ask.target, 128),
+                        process_chain: ask
+                            .process_chain
+                            .into_iter()
+                            .filter(|entry| !entry.is_empty())
+                            .map(|entry| truncate_utf8(&entry, 64))
+                            .take(MAX_APPROVAL_PROCESS_CHAIN)
+                            .collect(),
                     }),
                 ))
             }
@@ -377,4 +457,17 @@ fn truncate(mut text: String, maximum: usize) -> String {
         text.truncate(end);
     }
     text
+}
+
+/// Cuts at a character boundary so the field stays valid UTF-8.
+fn truncate_utf8(text: &str, maximum: usize) -> String {
+    if text.len() > maximum {
+        let mut end = maximum;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_owned()
+    } else {
+        text.to_owned()
+    }
 }

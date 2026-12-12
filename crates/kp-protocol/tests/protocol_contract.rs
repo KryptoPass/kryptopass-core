@@ -1892,3 +1892,133 @@ fn incomplete_fragment_assemblies_expire_and_release_reserved_bytes() {
             .is_some()
     );
 }
+
+fn approval_request() -> proto::ApprovalRequest {
+    proto::ApprovalRequest {
+        request_id: bytes(16, 1),
+        kind: kryptopass_protocol::APPROVAL_KIND_CONFIRM,
+        key_info: "n/0123456789abcdef".to_owned(),
+        description: "Firmar un commit".to_owned(),
+        requester: "Git (42)".to_owned(),
+        host_name: "desktop".to_owned(),
+        expires_in_millis: 60_000,
+        action: 0,
+        risk: 0,
+        actor: String::new(),
+        target: String::new(),
+        process_chain: Vec::new(),
+    }
+}
+
+#[test]
+fn approval_request_legacy_v1_fields_still_decode() {
+    let decoded = decode_as(proto::MessageType::ApprovalRequest, &approval_request())
+        .expect("a legacy v1 approval request decodes");
+    let kryptopass_protocol::MessagePayload::ApprovalRequest(value) = decoded.payload else {
+        panic!("approval request decodes as its own payload");
+    };
+    assert_eq!(value.action, 0);
+    assert_eq!(value.risk, 0);
+    assert!(value.actor.is_empty());
+    assert!(value.target.is_empty());
+    assert!(value.process_chain.is_empty());
+}
+
+#[test]
+fn approval_request_enriched_fields_roundtrip() {
+    let mut request = approval_request();
+    request.action = kryptopass_protocol::APPROVAL_ACTION_GPG_SIGN;
+    request.risk = kryptopass_protocol::APPROVAL_RISK_NORMAL;
+    request.actor = "Git".to_owned();
+    request.target = "kryptopass-core".to_owned();
+    request.process_chain = vec!["git".to_owned(), "gpg".to_owned()];
+
+    let decoded = decode_as(proto::MessageType::ApprovalRequest, &request)
+        .expect("an enriched approval request decodes");
+    let kryptopass_protocol::MessagePayload::ApprovalRequest(value) = decoded.payload else {
+        panic!("approval request decodes as its own payload");
+    };
+    assert_eq!(value.action, kryptopass_protocol::APPROVAL_ACTION_GPG_SIGN);
+    assert_eq!(value.risk, kryptopass_protocol::APPROVAL_RISK_NORMAL);
+    assert_eq!(value.actor, "Git");
+    assert_eq!(value.target, "kryptopass-core");
+    assert_eq!(value.process_chain, vec!["git", "gpg"]);
+}
+
+#[test]
+fn approval_request_accepts_enrichment_boundaries() {
+    let mut request = approval_request();
+    request.action = kryptopass_protocol::APPROVAL_ACTION_REMOTE_REQUEST;
+    request.risk = kryptopass_protocol::APPROVAL_RISK_CRITICAL;
+    request.actor = "a".repeat(64);
+    request.target = "t".repeat(128);
+    request.process_chain = vec!["c".repeat(64); 8];
+
+    let decoded =
+        decode_as(proto::MessageType::ApprovalRequest, &request).expect("field boundaries decode");
+    let kryptopass_protocol::MessagePayload::ApprovalRequest(value) = decoded.payload else {
+        panic!("approval request decodes as its own payload");
+    };
+    assert_eq!(value.actor.len(), 64);
+    assert_eq!(value.target.len(), 128);
+    assert_eq!(value.process_chain.len(), 8);
+    assert!(value.process_chain.iter().all(|entry| entry.len() == 64));
+}
+
+#[test]
+fn approval_request_accepts_codes_from_newer_peers() {
+    let mut request = approval_request();
+    request.action = kryptopass_protocol::APPROVAL_ACTION_REMOTE_REQUEST + 1;
+    request.risk = kryptopass_protocol::APPROVAL_RISK_CRITICAL + 1;
+    let decoded = decode_as(proto::MessageType::ApprovalRequest, &request).expect("decodes");
+    let kryptopass_protocol::MessagePayload::ApprovalRequest(value) = decoded.payload else {
+        panic!("approval request decodes as its own payload");
+    };
+    assert_eq!(
+        value.action,
+        kryptopass_protocol::APPROVAL_ACTION_REMOTE_REQUEST + 1
+    );
+    assert_eq!(value.risk, kryptopass_protocol::APPROVAL_RISK_CRITICAL + 1);
+}
+
+#[test]
+fn approval_request_rejects_out_of_range_enrichment() {
+    let mut request = approval_request();
+    request.actor = "a".repeat(65);
+    assert!(matches!(
+        decode_as(proto::MessageType::ApprovalRequest, &request),
+        Err(ProtocolError::InvalidField { field: "actor" })
+    ));
+
+    let mut request = approval_request();
+    request.target = "a".repeat(129);
+    assert!(matches!(
+        decode_as(proto::MessageType::ApprovalRequest, &request),
+        Err(ProtocolError::InvalidField { field: "target" })
+    ));
+
+    let mut request = approval_request();
+    request.process_chain = vec!["a".to_owned(); 9];
+    assert!(matches!(
+        decode_as(proto::MessageType::ApprovalRequest, &request),
+        Err(ProtocolError::FragmentLimitExceeded)
+    ));
+
+    let mut request = approval_request();
+    request.process_chain = vec![String::new()];
+    assert!(matches!(
+        decode_as(proto::MessageType::ApprovalRequest, &request),
+        Err(ProtocolError::InvalidField {
+            field: "process_chain"
+        })
+    ));
+
+    let mut request = approval_request();
+    request.process_chain = vec!["a".repeat(65)];
+    assert!(matches!(
+        decode_as(proto::MessageType::ApprovalRequest, &request),
+        Err(ProtocolError::InvalidField {
+            field: "process_chain"
+        })
+    ));
+}

@@ -5,6 +5,7 @@
 
 mod assuan;
 mod fallback;
+mod i18n;
 mod locate;
 mod log;
 mod proxy;
@@ -29,6 +30,7 @@ fn harden() {
 
 fn main() -> ExitCode {
     harden();
+    i18n::init();
     log::open();
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     log::write(format_args!("started with arguments {arguments:?}"));

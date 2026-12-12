@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use zeroize::Zeroizing;
+
 use crate::{Decision, Request, decode_request, encode_decision, read_frame, write_frame};
 
 /// Prompts waiting at the same time; more are refused (the pinentry falls back).
@@ -100,7 +102,7 @@ fn serve(mut stream: UnixStream, handler: &Arc<Handler>) {
     }
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-    let Ok(body) = read_frame(&mut stream) else {
+    let Ok(body) = read_frame(&mut stream).map(Zeroizing::new) else {
         return;
     };
     let Ok(request) = decode_request(&body) else {

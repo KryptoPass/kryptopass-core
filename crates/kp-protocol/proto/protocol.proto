@@ -306,6 +306,11 @@ message ApprovalRequest {
   string requester = 5;            // local process that asked, "name (pid)", 0..256 bytes
   string host_name = 6;            // name of the asking computer, 0..128 bytes
   uint32 expires_in_millis = 7;    // 1..120000; the phone drops it afterwards
+  uint32 action = 8;               // 0 unspecified (legacy), 1..10 typed actions; unknown codes count as 0
+  uint32 risk = 9;                 // 0 unspecified (legacy), 1 normal, 2 elevated, 3 critical; unknown codes count as 0
+  string actor = 10;               // clean app/agent name, 0..64 bytes
+  string target = 11;              // project/host destination, 0..128 bytes
+  repeated string process_chain = 12; // 0..8 entries, 1..64 bytes each
 }
 
 message ApprovalResponse {

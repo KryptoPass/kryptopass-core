@@ -186,8 +186,9 @@ pub enum MessagePayload {
     SessionPong(proto::SessionPong),
     /// Authenticated active-session closure.
     SessionClose(proto::SessionClose),
-    /// Desktop asks the phone to approve a gpg-agent prompt.
-    ApprovalRequest(proto::ApprovalRequest),
+    /// Desktop asks the phone to approve a gpg-agent prompt. Boxed: with the
+    /// caller fields it is several times larger than any other payload.
+    ApprovalRequest(Box<proto::ApprovalRequest>),
     /// The phone's answer; may carry a passphrase.
     ApprovalResponse(proto::ApprovalResponse),
     /// A request is over on one side.
@@ -678,11 +679,15 @@ fn decode_payload(type_value: i32, bytes: &[u8]) -> Result<MessagePayload, Proto
         Type::VaultKeys => decode!(proto::VaultKeys, VaultKeys, validate_vault_keys),
         Type::SessionPong => decode!(proto::SessionPong, SessionPong, validate_session_pong),
         Type::SessionClose => decode!(proto::SessionClose, SessionClose, validate_session_close),
-        Type::ApprovalRequest => decode!(
-            proto::ApprovalRequest,
-            ApprovalRequest,
-            validate_approval_request
-        ),
+        Type::ApprovalRequest => {
+            let value = proto::ApprovalRequest::decode(bytes).map_err(|_| {
+                ProtocolError::MalformedPayload {
+                    message_type: type_value,
+                }
+            })?;
+            validate_approval_request(&value)?;
+            MessagePayload::ApprovalRequest(Box::new(value))
+        }
         Type::ApprovalResponse => decode!(
             proto::ApprovalResponse,
             ApprovalResponse,
@@ -701,6 +706,7 @@ fn preflight_payload(type_value: i32, payload: &[u8]) -> Result<(), ProtocolErro
         Ok(proto::MessageType::SyncManifest) => Some((2_u64, 1024_usize)),
         Ok(proto::MessageType::SyncRequest) => Some((2, 256)),
         Ok(proto::MessageType::VaultKeys) => Some((1, MAX_VAULT_KEYS)),
+        Ok(proto::MessageType::ApprovalRequest) => Some((12, MAX_APPROVAL_PROCESS_CHAIN)),
         Ok(_) => None,
         Err(_) => return Err(ProtocolError::UnknownMessageType { value: type_value }),
     };
@@ -949,6 +955,32 @@ pub const APPROVAL_APPROVED: u32 = 1;
 pub const APPROVAL_DENIED: u32 = 2;
 pub const APPROVAL_PASSPHRASE: u32 = 3;
 pub const APPROVAL_UNAVAILABLE: u32 = 4;
+/// Approval action codes (match ApprovalRequest.action field).
+/// Codes above the last known one come from newer peers; treat them as
+/// [`APPROVAL_ACTION_UNSPECIFIED`].
+pub const APPROVAL_ACTION_UNSPECIFIED: u32 = 0;
+pub const APPROVAL_ACTION_GIT_COMMIT_SIGN: u32 = 1;
+pub const APPROVAL_ACTION_GIT_TAG_SIGN: u32 = 2;
+pub const APPROVAL_ACTION_GPG_SIGN: u32 = 3;
+pub const APPROVAL_ACTION_GPG_DECRYPT: u32 = 4;
+pub const APPROVAL_ACTION_GPG_ENCRYPT: u32 = 5;
+pub const APPROVAL_ACTION_GPG_EXPORT_SECRET_KEY: u32 = 6;
+pub const APPROVAL_ACTION_GPG_DELETE_SECRET_KEY: u32 = 7;
+pub const APPROVAL_ACTION_GPG_CHANGE_PASSPHRASE: u32 = 8;
+pub const APPROVAL_ACTION_SSH_AUTH: u32 = 9;
+pub const APPROVAL_ACTION_REMOTE_REQUEST: u32 = 10;
+
+/// Approval risk codes (match ApprovalRequest.risk field).
+/// Codes above the last known one come from newer peers; treat them as
+/// [`APPROVAL_RISK_UNSPECIFIED`].
+pub const APPROVAL_RISK_UNSPECIFIED: u32 = 0;
+pub const APPROVAL_RISK_NORMAL: u32 = 1;
+pub const APPROVAL_RISK_ELEVATED: u32 = 2;
+pub const APPROVAL_RISK_CRITICAL: u32 = 3;
+
+/// Maximum entries in ApprovalRequest.process_chain.
+pub const MAX_APPROVAL_PROCESS_CHAIN: usize = 8;
+
 /// Longest passphrase an approval may carry.
 pub const MAX_APPROVAL_PASSPHRASE: usize = 1024;
 
@@ -972,6 +1004,27 @@ fn validate_approval_request(value: &proto::ApprovalRequest) -> Result<(), Proto
         return Err(ProtocolError::InvalidField {
             field: "expires_in_millis",
         });
+    }
+    // `action` and `risk` are not range-checked: a newer peer may send codes
+    // this build does not know, and the receiver shows them as unspecified
+    // (the `requester` sentence still describes the request) instead of
+    // refusing the whole approval.
+    require_max(&value.actor, 64, "actor")?;
+    require_max(&value.target, 128, "target")?;
+    if value.process_chain.len() > MAX_APPROVAL_PROCESS_CHAIN {
+        return Err(ProtocolError::FragmentLimitExceeded);
+    }
+    for entry in &value.process_chain {
+        if entry.is_empty() {
+            return Err(ProtocolError::InvalidField {
+                field: "process_chain",
+            });
+        }
+        if entry.len() > 64 {
+            return Err(ProtocolError::InvalidField {
+                field: "process_chain",
+            });
+        }
     }
     Ok(())
 }
