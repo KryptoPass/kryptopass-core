@@ -185,13 +185,17 @@ impl InternetIceConfig {
         F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
     {
         let guard = NetworkPolicyGuard::new(NetworkPrivacyPolicy::default());
-        Self::from_environment_with_policy(local_device_id, false, &guard, signer).await
+        Self::from_environment_with_policy(local_device_id, None, false, &guard, signer).await
     }
 
     /// Resolve the local privacy policy before broker access or any Internet
     /// side effect, then return one policy-consistent ICE configuration.
+    ///
+    /// TURN credentials come from `broker_origin`, the configured signaling
+    /// server; `KP_TURN_BROKER_ORIGIN` overrides it for development.
     pub async fn from_environment_with_policy<F>(
         local_device_id: [u8; 32],
+        broker_origin: Option<&str>,
         relay_only_requested: bool,
         guard: &NetworkPolicyGuard,
         signer: F,
@@ -222,13 +226,17 @@ impl InternetIceConfig {
         guard
             .ensure_current()
             .map_err(|_| LanError::NetworkPolicy)?;
-        let broker_result = match std::env::var_os("KP_TURN_BROKER_ORIGIN") {
+        let origin = match std::env::var_os("KP_TURN_BROKER_ORIGIN") {
+            Some(origin) => Some(origin.into_string().map_err(|_| LanError::TurnBroker)),
+            None => broker_origin.map(|origin| Ok(origin.to_owned())),
+        };
+        let broker_result = match origin {
             None => None,
             Some(origin) => {
                 let operation = async {
-                    match origin.into_string() {
+                    match origin {
                         Ok(origin) => fetch_credentials(&origin, local_device_id, signer).await,
-                        Err(_) => Err(LanError::TurnBroker),
+                        Err(error) => Err(error),
                     }
                 };
                 Some(tokio::select! {

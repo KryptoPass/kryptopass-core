@@ -23,8 +23,9 @@ fn network_privacy_policy_and_explicit_lan_address_persist_across_profile_reopen
     let follow_system = NetworkPrivacySettings {
         policy: NetworkPrivacyPolicy::default(),
         lan_bind_ip: None,
+        server: Default::default(),
     };
-    save_network_privacy_settings(&profile_directory, follow_system)?;
+    save_network_privacy_settings(&profile_directory, &follow_system)?;
     assert_eq!(
         load_network_privacy_settings(&profile_directory)?,
         follow_system,
@@ -37,8 +38,9 @@ fn network_privacy_policy_and_explicit_lan_address_persist_across_profile_reopen
             relay_only: true,
         },
         lan_bind_ip: Some("192.168.44.8".parse::<IpAddr>()?),
+        server: Default::default(),
     };
-    save_network_privacy_settings(&profile_directory, strict)?;
+    save_network_privacy_settings(&profile_directory, &strict)?;
     assert_eq!(load_network_privacy_settings(&profile_directory)?, strict,);
     Ok(())
 }

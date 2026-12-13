@@ -1175,8 +1175,10 @@ impl<T: PeerTransport> EstablishedSession<T> {
         message_type: proto::MessageType,
         payload: Vec<u8>,
     ) -> Result<(), PairingError> {
-        self.send_encoded(message_type, |codec| codec.encode_bytes(message_type, payload))
-            .await
+        self.send_encoded(message_type, |codec| {
+            codec.encode_bytes(message_type, payload)
+        })
+        .await
     }
 
     async fn send_encoded(

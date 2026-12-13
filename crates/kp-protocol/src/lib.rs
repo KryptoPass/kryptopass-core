@@ -195,7 +195,6 @@ pub enum MessagePayload {
     ApprovalCancel(proto::ApprovalCancel),
 }
 
-
 impl MessagePayload {
     /// The payload's protobuf encoding, as it travels inside the envelope.
     ///

@@ -89,6 +89,32 @@ impl Drop for CredentialIceServer {
     }
 }
 
+/// Why the broker gave no credentials. Never carries credentials or bodies.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BrokerFailure {
+    /// The broker answered with this status.
+    Refused(StatusCode),
+    /// No answer: DNS, connect, TLS or timeout.
+    Unreachable,
+    /// The request could not be built or the answer was unusable.
+    Invalid,
+}
+
+/// Request credentials only to learn whether the broker issues them to this
+/// device; a success fills the same cache as a normal fetch.
+pub(crate) async fn probe_credentials<F>(
+    origin: &str,
+    device_id: [u8; 32],
+    signer: F,
+) -> Result<(), BrokerFailure>
+where
+    F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
+{
+    request_credentials(origin, device_id, signer)
+        .await
+        .map(|_| ())
+}
+
 /// Fetch fresh credentials from the locally configured HTTPS broker.
 ///
 /// The response is accepted only for the official Cloudflare TURN endpoints.
@@ -103,23 +129,48 @@ pub(super) async fn fetch_credentials<F>(
 where
     F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
 {
-    validate_origin(origin, false)?;
+    request_credentials(origin, device_id, signer)
+        .await
+        .map_err(|failure| {
+            match failure {
+                BrokerFailure::Refused(status) => tracing::warn!(
+                    status = status.as_u16(),
+                    "TURN broker refused this device; it may be missing from the server access list"
+                ),
+                BrokerFailure::Unreachable => tracing::warn!("TURN broker unreachable"),
+                BrokerFailure::Invalid => tracing::warn!("TURN broker answer unusable"),
+            }
+            LanError::TurnBroker
+        })
+}
+
+async fn request_credentials<F>(
+    origin: &str,
+    device_id: [u8; 32],
+    signer: F,
+) -> Result<Vec<IceServerConfig>, BrokerFailure>
+where
+    F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
+{
+    const INVALID: BrokerFailure = BrokerFailure::Invalid;
+    validate_origin(origin, false).map_err(|_| INVALID)?;
     if device_id.iter().all(|byte| *byte == 0) {
-        return Err(LanError::TurnBroker);
+        return Err(INVALID);
     }
 
     let cache_key = CacheKey {
         origin: origin.to_owned(),
         device_id,
     };
-    let now = unix_time()?;
-    if let Some(servers) = cached_servers(&cache_key, now)? {
+    let now = unix_time().map_err(|_| INVALID)?;
+    if let Some(servers) = cached_servers(&cache_key, now).map_err(|_| INVALID)? {
         return Ok(servers);
     }
 
     let timestamp = now;
-    let nonce = fresh_nonce()?;
-    let signature_message = signing_message(origin, &device_id, timestamp, &nonce)?;
+    let nonce = fresh_nonce().map_err(|_| INVALID)?;
+    let signature_message =
+        signing_message(origin, &device_id, timestamp, &nonce).map_err(|_| INVALID)?;
     let signature = signer(&signature_message);
     let device_hex = lower_hex(&device_id);
     let nonce_hex = lower_hex(&nonce);
@@ -131,9 +182,9 @@ where
         nonce: &nonce_hex,
         signature: &signature_hex,
     };
-    let request_body = serde_json::to_vec(&request).map_err(|_| LanError::TurnBroker)?;
+    let request_body = serde_json::to_vec(&request).map_err(|_| INVALID)?;
     if request_body.len() > MAX_REQUEST_BYTES {
-        return Err(LanError::TurnBroker);
+        return Err(INVALID);
     }
 
     let client = Client::builder()
@@ -142,7 +193,7 @@ where
         .redirect(Policy::none())
         .no_proxy()
         .build()
-        .map_err(|_| LanError::TurnBroker)?;
+        .map_err(|_| INVALID)?;
     let response = client
         .post(format!("{origin}{BROKER_ENDPOINT}"))
         .header(CONTENT_TYPE, "application/json")
@@ -151,9 +202,11 @@ where
         .body(request_body)
         .send()
         .await
-        .map_err(|_| LanError::TurnBroker)?;
-    if response.status() != StatusCode::OK
-        || !is_json_response(response.headers().get(CONTENT_TYPE))
+        .map_err(|_| BrokerFailure::Unreachable)?;
+    if response.status() != StatusCode::OK {
+        return Err(BrokerFailure::Refused(response.status()));
+    }
+    if !is_json_response(response.headers().get(CONTENT_TYPE))
         || !has_no_store(response.headers().get(CACHE_CONTROL))
         || response
             .headers()
@@ -162,23 +215,23 @@ where
             .and_then(|length| length.parse::<usize>().ok())
             .is_some_and(|length| length > MAX_RESPONSE_BYTES)
     {
-        return Err(LanError::TurnBroker);
+        return Err(INVALID);
     }
 
     let mut body = Zeroizing::new(Vec::with_capacity(MAX_RESPONSE_BYTES.min(4096)));
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| LanError::TurnBroker)?;
+        let chunk = chunk.map_err(|_| BrokerFailure::Unreachable)?;
         if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-            return Err(LanError::TurnBroker);
+            return Err(INVALID);
         }
         body.extend_from_slice(&chunk);
     }
 
-    let now = unix_time()?;
-    let (servers, cache_until) = parse_response(&body, now)?;
+    let now = unix_time().map_err(|_| INVALID)?;
+    let (servers, cache_until) = parse_response(&body, now).map_err(|_| INVALID)?;
     if cache_until > now {
-        store_cache(cache_key, servers.clone(), cache_until)?;
+        store_cache(cache_key, servers.clone(), cache_until).map_err(|_| INVALID)?;
     }
     Ok(servers)
 }

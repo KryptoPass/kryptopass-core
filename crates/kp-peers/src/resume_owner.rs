@@ -637,9 +637,11 @@ impl OwnerRuntime {
             if let Some(previous) = self.network_guard.as_ref() {
                 previous.invalidate();
             }
+            self.network_guard = settings
+                .as_ref()
+                .map(|settings| NetworkPolicyGuard::new(settings.policy));
             self.network_settings = settings;
             self.network_settings_error = load_error;
-            self.network_guard = settings.map(|settings| NetworkPolicyGuard::new(settings.policy));
             self.route_snapshot_unavailable = false;
         }
         changed
@@ -682,6 +684,7 @@ impl OwnerRuntime {
             }
             self.network_guard = self
                 .network_settings
+                .as_ref()
                 .map(|settings| NetworkPolicyGuard::new(settings.policy));
             self.route_snapshot_unavailable = false;
         }
@@ -816,7 +819,7 @@ impl OwnerRuntime {
             tracing::info!(reason = "no_profile", "LAN resume listener not started");
             return;
         };
-        let Some(settings) = self.network_settings else {
+        let Some(settings) = self.network_settings.clone() else {
             tracing::warn!(
                 reason = "privacy_settings_unavailable",
                 "LAN resume listener not started"

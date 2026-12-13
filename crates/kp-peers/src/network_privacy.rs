@@ -7,22 +7,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kryptopass_lan::NetworkPrivacyPolicy;
+use kryptopass_lan::{NetworkPrivacyPolicy, SignalingServer};
 
 use super::PeerError;
 
 /// Persisted file name; renaming it drops the choices saved under the old one.
-const FILE: &str = "network-privacy-v1.json";
+const FILE: &str = "network-settings-v2.json";
 const MAX_BYTES: u64 = 16 * 1024;
 
 /// Durable, local-only network settings. LAN selection is an explicit IP
 /// chosen by the user; it does not prove VPN coverage or change Internet routes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkPrivacySettings {
     /// Persisted privacy policy applied before network operations.
     pub policy: NetworkPrivacyPolicy,
     /// Explicit local address selected for LAN sessions and recovery discovery.
     pub lan_bind_ip: Option<IpAddr>,
+    /// Signaling server (relay and TURN broker); the official one by default.
+    pub server: SignalingServer,
 }
 
 /// Load privacy settings next to the pairing profile. Missing settings use
@@ -45,7 +47,7 @@ pub fn load_network_privacy_settings(
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| PeerError::Profile)?;
     let fields = value.as_object().ok_or(PeerError::Profile)?;
-    if fields.len() != 3 || value["v"].as_u64() != Some(1) {
+    if fields.len() != 4 || value["v"].as_u64() != Some(2) {
         return Err(PeerError::Profile);
     }
     let policy: NetworkPrivacyPolicy =
@@ -54,9 +56,14 @@ pub fn load_network_privacy_settings(
         serde_json::Value::Null => None,
         value => Some(serde_json::from_value(value.clone()).map_err(|_| PeerError::Profile)?),
     };
+    let server = value["server"]
+        .as_str()
+        .and_then(|host| SignalingServer::parse(host).ok())
+        .ok_or(PeerError::Profile)?;
     Ok(NetworkPrivacySettings {
         policy,
         lan_bind_ip,
+        server,
     })
 }
 
@@ -65,14 +72,15 @@ pub fn load_network_privacy_settings(
 /// exist so selecting a policy never initializes an identity or trust store.
 pub fn save_network_privacy_settings(
     profile_directory: &Path,
-    settings: NetworkPrivacySettings,
+    settings: &NetworkPrivacySettings,
 ) -> Result<(), PeerError> {
     let path = settings_path(profile_directory)?;
     let directory = path.parent().ok_or(PeerError::Profile)?;
     let value = serde_json::json!({
-        "v": 1,
+        "v": 2,
         "policy": settings.policy,
         "lan_bind_ip": settings.lan_bind_ip,
+        "server": settings.server.host(),
     });
     let bytes = serde_json::to_vec(&value).map_err(|_| PeerError::Profile)?;
     if bytes.len() as u64 > MAX_BYTES {

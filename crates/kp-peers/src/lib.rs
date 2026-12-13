@@ -190,8 +190,15 @@ impl PeerHost {
         guard: &NetworkPolicyGuard,
     ) -> Result<(InternetIceConfig, InternetIceTransportPolicy), kryptopass_lan::LanError> {
         let local_device_id = *self.identity.device_id().as_bytes();
+        // An unreadable settings file already blocks Internet use through the
+        // guard; here it only means no TURN.
+        let broker = self
+            .network_privacy_settings()
+            .ok()
+            .map(|settings| settings.server.broker_origin());
         InternetIceConfig::from_environment_with_policy(
             local_device_id,
+            broker.as_deref(),
             guard.relay_only(),
             guard,
             |message| self.identity.sign(message),
@@ -203,6 +210,19 @@ impl PeerHost {
     /// profile identity or changing any network state.
     pub fn network_privacy_settings(&self) -> Result<NetworkPrivacySettings, PeerError> {
         load_network_privacy_settings(&self.directory)
+    }
+
+    /// Check `server`'s relay and whether its broker issues TURN credentials to
+    /// this device. Signs with the profile identity; nothing is persisted.
+    pub async fn check_signaling_server(
+        &self,
+        server: &kryptopass_lan::SignalingServer,
+    ) -> kryptopass_lan::ServerCheck {
+        let local_device_id = *self.identity.device_id().as_bytes();
+        kryptopass_lan::check_signaling_server(server, local_device_id, |message| {
+            self.identity.sign(message)
+        })
+        .await
     }
 
     /// Construct a route guard pinned to this profile's persisted policy.
