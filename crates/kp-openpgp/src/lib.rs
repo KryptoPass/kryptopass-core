@@ -21,7 +21,9 @@
 //! with [`Error::UnsupportedEngine`] before any operation runs.
 
 mod backends;
+mod engine;
 mod error;
+pub mod platform;
 mod types;
 
 // The gpgme modules keep their former crate-root paths (`crate::keyring`,
@@ -38,6 +40,7 @@ pub use agent::{
 };
 pub use backend::MINIMUM_GNUPG;
 pub use crypto::Unlock;
+pub use engine::{EngineKind, OpenPgpCrypto};
 pub use error::{Backend, CommandError, Error, FileError, InvalidInput, Result, Step, Unconfirmed};
 pub use keyring::Keyring;
 pub use model::{CertificationInfo, KeyInfo, SubkeyInfo, UserIdInfo, Validity};
