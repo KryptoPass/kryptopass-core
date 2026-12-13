@@ -28,8 +28,7 @@ pub use offer::{
 };
 pub use policy::{
     NetworkPolicyError, NetworkPolicyGuard, NetworkPrivacyPolicy, NetworkRouteSnapshot, NetworkUse,
-    RouteSnapshotSource, RouteStatus, VpnMode, VpnStatus, is_tunnel_interface,
-    route_source_address,
+    RouteSnapshotSource, RouteStatus, VpnStatus, is_tunnel_interface, route_source_address,
 };
 pub use rule::{
     BlockReason, InternetDecision, LanDecision, NetworkFacts, NetworkSettings, RouteDecision,

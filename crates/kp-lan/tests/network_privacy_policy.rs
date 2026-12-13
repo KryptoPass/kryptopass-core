@@ -6,8 +6,7 @@ use std::{net::IpAddr, str::FromStr};
 use kryptopass_lan::{InternetIceConfig, InternetIceTransportPolicy, RelayHost, RelayRoute};
 use kryptopass_net::{
     NetworkPolicyError, NetworkPolicyGuard, NetworkPrivacyPolicy, NetworkRouteSnapshot, NetworkUse,
-    RouteSnapshotSource, VpnMode, VpnStatus, internet_udp_bind_addresses,
-    select_local_bind_address,
+    RouteSnapshotSource, VpnStatus, internet_udp_bind_addresses, select_local_bind_address,
 };
 
 struct FakeRouteSnapshot {
@@ -157,7 +156,8 @@ fn network_privacy_require_vpn_blocks_before_route_or_internet_side_effects() {
     let source = Arc::new(FakeRouteSnapshot::new(1));
     let guard = NetworkPolicyGuard::with_snapshot_source(
         NetworkPrivacyPolicy {
-            vpn_mode: VpnMode::RequireVpn,
+            vpn_only: true,
+            lan_with_vpn: false,
             ..NetworkPrivacyPolicy::default()
         },
         source.clone(),
@@ -170,7 +170,7 @@ fn network_privacy_require_vpn_blocks_before_route_or_internet_side_effects() {
     );
     assert_eq!(
         guard.preflight(NetworkUse::Lan),
-        Err(NetworkPolicyError::LanExceptionRequired)
+        Err(NetworkPolicyError::VpnUnverifiable)
     );
     assert_eq!(
         source.calls.load(Ordering::SeqCst),
@@ -188,7 +188,8 @@ async fn network_privacy_require_vpn_rejects_before_local_relay_socket_is_contac
     let source = Arc::new(FakeRouteSnapshot::new(10));
     let guard = NetworkPolicyGuard::with_snapshot_source(
         NetworkPrivacyPolicy {
-            vpn_mode: VpnMode::RequireVpn,
+            vpn_only: true,
+            lan_with_vpn: false,
             ..NetworkPrivacyPolicy::default()
         },
         source.clone(),
@@ -220,8 +221,8 @@ fn network_privacy_lan_exception_is_opt_in_and_never_unblocks_internet() {
     let source = Arc::new(FakeRouteSnapshot::new(3));
     let guard = NetworkPolicyGuard::with_snapshot_source(
         NetworkPrivacyPolicy {
-            vpn_mode: VpnMode::RequireVpn,
-            allow_lan_exception: true,
+            vpn_only: true,
+            lan_with_vpn: true,
             ..NetworkPrivacyPolicy::default()
         },
         source.clone(),
@@ -237,14 +238,15 @@ fn network_privacy_lan_exception_is_opt_in_and_never_unblocks_internet() {
     let default_source = Arc::new(FakeRouteSnapshot::new(4));
     let default_guard = NetworkPolicyGuard::with_snapshot_source(
         NetworkPrivacyPolicy {
-            vpn_mode: VpnMode::RequireVpn,
+            vpn_only: true,
+            lan_with_vpn: false,
             ..NetworkPrivacyPolicy::default()
         },
         default_source.clone(),
     );
     assert_eq!(
         default_guard.preflight(NetworkUse::Lan),
-        Err(NetworkPolicyError::LanExceptionRequired)
+        Err(NetworkPolicyError::VpnUnverifiable)
     );
     assert_eq!(default_source.calls.load(Ordering::SeqCst), 0);
 }

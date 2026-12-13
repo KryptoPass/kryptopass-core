@@ -17,28 +17,42 @@ use std::fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Local preference for VPN enforcement.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VpnMode {
-    /// Let the operating system choose and apply its current routes.
-    #[default]
-    FollowSystem,
-    /// Use the Internet only while the system routes it through a VPN tunnel;
-    /// pause Internet connections when no tunnel carries the route.
-    RequireVpn,
-}
-
-/// Policy selected by the local user. Peer invitations cannot change it.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+/// The user's network choices on this device. Peer invitations cannot
+/// change them. The two switches mean what [`crate::NetworkSettings`] means
+/// to the shared rule.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkPrivacyPolicy {
-    /// Whether Internet use requires the system route to go through a VPN tunnel.
-    pub vpn_mode: VpnMode,
-    /// Explicit exception for local discovery and LAN traffic while VPN is required.
-    pub allow_lan_exception: bool,
-    /// Restrict WebRTC to TURN candidates and omit STUN servers.
+    /// Use the Internet only while the system routes it through a VPN
+    /// tunnel. Off by default.
+    pub vpn_only: bool,
+    /// Use the local network while a VPN carries the default route. On by
+    /// default.
+    pub lan_with_vpn: bool,
+    /// Debug builds only: restrict WebRTC to TURN candidates and omit STUN.
     pub relay_only: bool,
+}
+
+impl Default for NetworkPrivacyPolicy {
+    fn default() -> Self {
+        let settings = crate::NetworkSettings::default();
+        Self {
+            vpn_only: settings.vpn_only,
+            lan_with_vpn: settings.lan_with_vpn,
+            relay_only: false,
+        }
+    }
+}
+
+impl NetworkPrivacyPolicy {
+    /// The two switches as the shared rule reads them.
+    #[must_use]
+    pub const fn settings(&self) -> crate::NetworkSettings {
+        crate::NetworkSettings {
+            vpn_only: self.vpn_only,
+            lan_with_vpn: self.lan_with_vpn,
+        }
+    }
 }
 
 /// Network operation checked against the local privacy policy.
@@ -53,11 +67,11 @@ pub enum NetworkUse {
 /// Coarse VPN state suitable for a UI projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VpnStatus {
-    /// The user did not require VPN coverage.
+    /// No VPN carries the route and the user did not require one.
     NotRequired,
     /// The system route to the Internet goes through a VPN tunnel interface.
     Active,
-    /// VPN is required but the system route to the Internet bypasses any tunnel.
+    /// «Only through a VPN» is on but the route to the Internet bypasses any tunnel.
     Inactive,
     /// This platform or route source cannot tell whether a tunnel carries the route.
     Unverifiable,
@@ -83,9 +97,9 @@ pub enum NetworkPolicyError {
     /// VPN is required but the system route to the Internet does not use one.
     #[error("the system route to the Internet does not use a VPN")]
     VpnInactive,
-    /// LAN use is disabled while VPN is required.
-    #[error("local network use requires an explicit exception")]
-    LanExceptionRequired,
+    /// A VPN carries the default route and «LAN with VPN» is off.
+    #[error("the local network is off while a VPN is connected")]
+    LanOffWithVpn,
     /// Local direct networking is disabled by the global relay-only policy.
     #[error("the relay-only policy blocks direct local networking")]
     RelayRequired,
@@ -219,13 +233,11 @@ impl NetworkPolicyGuard {
     /// the Internet route, never from interface names or address ranges.
     #[must_use]
     pub fn vpn_status(&self) -> VpnStatus {
-        match self.policy.vpn_mode {
-            VpnMode::FollowSystem => VpnStatus::NotRequired,
-            VpnMode::RequireVpn => match self.source.internet_route_uses_tunnel() {
-                Ok(true) => VpnStatus::Active,
-                Ok(false) => VpnStatus::Inactive,
-                Err(_) => VpnStatus::Unverifiable,
-            },
+        match self.source.internet_route_uses_tunnel() {
+            Ok(true) => VpnStatus::Active,
+            Ok(false) if self.policy.vpn_only => VpnStatus::Inactive,
+            Err(_) if self.policy.vpn_only => VpnStatus::Unverifiable,
+            Ok(false) | Err(_) => VpnStatus::NotRequired,
         }
     }
 
@@ -236,14 +248,18 @@ impl NetworkPolicyGuard {
         if self.policy.relay_only && use_kind == NetworkUse::Lan {
             return Err(NetworkPolicyError::RelayRequired);
         }
-        match (self.policy.vpn_mode, use_kind) {
-            (VpnMode::RequireVpn, NetworkUse::Internet) => {
+        match use_kind {
+            NetworkUse::Internet if self.policy.vpn_only => {
                 if !self.source.internet_route_uses_tunnel()? {
                     return Err(NetworkPolicyError::VpnInactive);
                 }
             }
-            (VpnMode::RequireVpn, NetworkUse::Lan) if !self.policy.allow_lan_exception => {
-                return Err(NetworkPolicyError::LanExceptionRequired);
+            // The same rule as kp-net's decide(): LAN is off only while a VPN
+            // carries the route and the user turned «LAN with VPN» off.
+            NetworkUse::Lan if !self.policy.lan_with_vpn => {
+                if self.source.internet_route_uses_tunnel()? {
+                    return Err(NetworkPolicyError::LanOffWithVpn);
+                }
             }
             _ => {}
         }
@@ -253,7 +269,7 @@ impl NetworkPolicyGuard {
     /// Confirm that a connected Internet socket's local address is on a VPN
     /// tunnel when VPN is required. The route snapshot covers later changes.
     pub fn ensure_internet_source(&self, source: IpAddr) -> Result<(), NetworkPolicyError> {
-        if self.policy.vpn_mode != VpnMode::RequireVpn {
+        if !self.policy.vpn_only {
             return Ok(());
         }
         if self.source.address_uses_tunnel(source)? {

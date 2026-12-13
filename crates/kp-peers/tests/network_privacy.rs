@@ -1,11 +1,10 @@
 use std::{
     fs,
-    net::IpAddr,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use kryptopass_net::{NetworkPrivacyPolicy, VpnMode};
+use kryptopass_net::NetworkPrivacyPolicy;
 use kryptopass_peers::{
     NetworkPrivacySettings, load_network_privacy_settings, save_network_privacy_settings,
 };
@@ -22,7 +21,7 @@ fn network_privacy_policy_and_explicit_lan_address_persist_across_profile_reopen
 
     let follow_system = NetworkPrivacySettings {
         policy: NetworkPrivacyPolicy::default(),
-        lan_bind_ip: None,
+        lan_interface: None,
         server: Default::default(),
     };
     save_network_privacy_settings(&profile_directory, &follow_system)?;
@@ -33,11 +32,11 @@ fn network_privacy_policy_and_explicit_lan_address_persist_across_profile_reopen
 
     let strict = NetworkPrivacySettings {
         policy: NetworkPrivacyPolicy {
-            vpn_mode: VpnMode::RequireVpn,
-            allow_lan_exception: true,
+            vpn_only: true,
+            lan_with_vpn: false,
             relay_only: true,
         },
-        lan_bind_ip: Some("192.168.44.8".parse::<IpAddr>()?),
+        lan_interface: Some("wlan0".to_owned()),
         server: Default::default(),
     };
     save_network_privacy_settings(&profile_directory, &strict)?;

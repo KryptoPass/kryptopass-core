@@ -858,7 +858,7 @@ impl OwnerRuntime {
             }
             return;
         }
-        let bind_addresses = kryptopass_net::listen_addresses(settings.lan_bind_ip);
+        let bind_addresses = kryptopass_net::listen_addresses(settings.lan_interface.as_deref());
         if bind_addresses.is_empty() {
             tracing::warn!(reason = "no_lan_address", "LAN resume listener not started");
             self.listener = None;
@@ -900,7 +900,7 @@ impl OwnerRuntime {
         else {
             return false;
         };
-        let mut wanted = kryptopass_net::listen_addresses(settings.lan_bind_ip);
+        let mut wanted = kryptopass_net::listen_addresses(settings.lan_interface.as_deref());
         let mut bound = listener.addresses().to_vec();
         wanted.sort_unstable();
         bound.sort_unstable();

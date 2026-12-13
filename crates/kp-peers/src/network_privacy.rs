@@ -3,7 +3,6 @@
 use std::{
     fs,
     io::Write,
-    net::IpAddr,
     path::{Path, PathBuf},
 };
 
@@ -13,23 +12,26 @@ use kryptopass_net::NetworkPrivacyPolicy;
 use super::PeerError;
 
 /// Persisted file name; renaming it drops the choices saved under the old one.
-const FILE: &str = "network-settings-v2.json";
+const FILE: &str = "network-settings-v3.json";
+/// Longest interface name kept; Linux allows 15 bytes.
+const MAX_INTERFACE_NAME: usize = 64;
 const MAX_BYTES: u64 = 16 * 1024;
 
-/// Durable, local-only network settings. LAN selection is an explicit IP
-/// chosen by the user; it does not prove VPN coverage or change Internet routes.
+/// Durable, local-only network settings: the two switches, the signaling
+/// server and, in Advanced, the LAN interface. Nothing else is a choice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkPrivacySettings {
-    /// Persisted privacy policy applied before network operations.
+    /// Persisted switches applied before network operations.
     pub policy: NetworkPrivacyPolicy,
-    /// Explicit local address selected for LAN sessions and recovery discovery.
-    pub lan_bind_ip: Option<IpAddr>,
+    /// The one interface to listen and offer on; `None` is «All».
+    pub lan_interface: Option<String>,
     /// Signaling server (relay and TURN broker); the official one by default.
     pub server: SignalingServer,
 }
 
-/// Load privacy settings next to the pairing profile. Missing settings use
-/// FollowSystem with no VPN exception and no relay-only mode.
+/// Load the settings next to the pairing profile. Missing settings are the
+/// defaults: Internet by any route, LAN also with a VPN, every interface.
+/// Relay-only is honoured in debug builds only.
 pub fn load_network_privacy_settings(
     profile_directory: &Path,
 ) -> Result<NetworkPrivacySettings, PeerError> {
@@ -48,14 +50,16 @@ pub fn load_network_privacy_settings(
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| PeerError::Profile)?;
     let fields = value.as_object().ok_or(PeerError::Profile)?;
-    if fields.len() != 4 || value["v"].as_u64() != Some(2) {
+    if fields.len() != 4 || value["v"].as_u64() != Some(3) {
         return Err(PeerError::Profile);
     }
-    let policy: NetworkPrivacyPolicy =
+    let mut policy: NetworkPrivacyPolicy =
         serde_json::from_value(value["policy"].clone()).map_err(|_| PeerError::Profile)?;
-    let lan_bind_ip = match &value["lan_bind_ip"] {
+    policy.relay_only &= cfg!(debug_assertions);
+    let lan_interface = match &value["lan_interface"] {
         serde_json::Value::Null => None,
-        value => Some(serde_json::from_value(value.clone()).map_err(|_| PeerError::Profile)?),
+        serde_json::Value::String(name) if valid_interface_name(name) => Some(name.clone()),
+        _ => return Err(PeerError::Profile),
     };
     let server = value["server"]
         .as_str()
@@ -63,7 +67,7 @@ pub fn load_network_privacy_settings(
         .ok_or(PeerError::Profile)?;
     Ok(NetworkPrivacySettings {
         policy,
-        lan_bind_ip,
+        lan_interface,
         server,
     })
 }
@@ -75,12 +79,19 @@ pub fn save_network_privacy_settings(
     profile_directory: &Path,
     settings: &NetworkPrivacySettings,
 ) -> Result<(), PeerError> {
+    if settings
+        .lan_interface
+        .as_deref()
+        .is_some_and(|name| !valid_interface_name(name))
+    {
+        return Err(PeerError::Profile);
+    }
     let path = settings_path(profile_directory)?;
     let directory = path.parent().ok_or(PeerError::Profile)?;
     let value = serde_json::json!({
-        "v": 2,
+        "v": 3,
         "policy": settings.policy,
-        "lan_bind_ip": settings.lan_bind_ip,
+        "lan_interface": settings.lan_interface,
         "server": settings.server.host(),
     });
     let bytes = serde_json::to_vec(&value).map_err(|_| PeerError::Profile)?;
@@ -111,6 +122,15 @@ pub fn save_network_privacy_settings(
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+/// A plain interface name: no path separators or control characters.
+fn valid_interface_name(name: &str) -> bool {
+    (1..=MAX_INTERFACE_NAME).contains(&name.len())
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+        && name != "."
+        && name != ".."
 }
 
 fn settings_path(profile_directory: &Path) -> Result<PathBuf, PeerError> {

@@ -108,7 +108,9 @@ cualquier cambio de formato se registra ahí antes de implementarlo en un lado.
   identidad existente; el token del proveedor solo vive en el servidor. Nunca
   incluir `KP_TURN_RELAY_ONLY` ni tokens del proveedor.
 - Respetar las rutas del sistema y la VPN del usuario; no añadir interfaces
-  físicas arbitrarias a ICE. «Exigir VPN» bloquea si no se puede verificar, con
-  excepción LAN explícita y persistente. No modificar VPN ni firewall del sistema.
+  físicas arbitrarias a ICE. «Solo por VPN» bloquea Internet si no se puede
+  verificar la VPN; con «Red local con VPN» apagado, la LAN se corta mientras
+  una VPN lleva la ruta (la misma regla que `kp-net::decide`). No modificar VPN
+  ni firewall del sistema.
 - No atribuir seguridad de producción a que algo compile o funcione: pairing,
   reconexión, Sync y transferencia de claves siguen sin revisión independiente.

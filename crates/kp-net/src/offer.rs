@@ -95,7 +95,7 @@ pub fn offer_addresses(chosen: Option<&str>) -> Result<Vec<IpAddr>, NetError> {
     addresses.dedup();
     addresses.truncate(MAX_OFFER_ADDRESSES);
     if chosen.is_some() && addresses.is_empty() {
-        tracing::warn!("The chosen LAN interface has no usable address");
+        tracing::debug!("The chosen LAN interface has no usable address");
     }
     // Polled every few seconds by the resume listener: callers log decisions.
     tracing::debug!(
@@ -157,26 +157,12 @@ fn valid_sysfs_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\0']) && name != "." && name != ".."
 }
 
-/// The addresses to listen on and offer: only `configured` while it is
-/// assigned to this device (an explicit choice the user saved), otherwise
-/// every address [`offer_addresses`] selects.
+/// The addresses to listen on and offer: those of `interface` when the user
+/// chose one, otherwise every address [`offer_addresses`] selects. A chosen
+/// interface that is missing now yields none; the caller says so.
 #[must_use]
-pub fn listen_addresses(configured: Option<IpAddr>) -> Vec<IpAddr> {
-    if let Some(address) = configured {
-        let assigned = offer_interfaces()
-            .unwrap_or_default()
-            .iter()
-            .any(|interface| interface.addresses.contains(&address));
-        if assigned {
-            tracing::debug!(
-                family = if address.is_ipv4() { "ipv4" } else { "ipv6" },
-                "LAN limited to the saved address"
-            );
-            return vec![address];
-        }
-        tracing::debug!("Saved LAN address is not assigned now; offering every interface");
-    }
-    offer_addresses(None).unwrap_or_else(|error| {
+pub fn listen_addresses(interface: Option<&str>) -> Vec<IpAddr> {
+    offer_addresses(interface).unwrap_or_else(|error| {
         tracing::warn!(%error, "LAN addresses unavailable");
         Vec::new()
     })
