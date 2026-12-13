@@ -2,8 +2,9 @@
 
 Crates de Rust sin UI: bóveda, plantillas, almacén SQLite, OpenPGP con GnuPG,
 búsqueda privada, identidad del dispositivo, pairing, peers, Sync, LAN/Internet,
-navegador y pinentry. Lo usan las apps por ruta; hoy, Desktop
-(`../kryptopass-desktop`, CXX-Qt + QML). La UI presenta y el core decide y
+navegador y pinentry. Desktop las usa por ruta
+(`../kryptopass-desktop`, CXX-Qt + QML) y Android a través de `kp-ffi`
+(UniFFI; `../kryptopass-android`, módulo `core-ffi`). La UI presenta y el core decide y
 ejecuta: cifrado, persistencia, autorización de lectura e invalidación.
 
 `kp-backend` es lo que salió de `kp-desktop` tal cual. Mientras devuelva textos
@@ -80,6 +81,9 @@ cualquier cambio de formato se registra ahí antes de implementarlo en un lado.
 - La transferencia de claves privadas es una función de la app, no de debug.
   Exige confirmación local, la contraseña de GnuPG al exportar, aceptación en el
   otro dispositivo, almacén create-only y recibo con desafío.
+- `kp-ffi` es la única puerta a Kotlin/Swift y no tiene lógica propia: expone
+  las crates del core con tipos que UniFFI pueda llevar. Errores tipados, sin
+  texto para personas ni secretos.
 - Sin secretos en texto plano como fallback ni en logs. Primitivas y protocolos
   con bibliotecas estándar, nunca implementados a mano.
 - OpenPGP vive en `kp-openpgp`: el motor en `backends/` (hoy solo `gpgme`), lo
