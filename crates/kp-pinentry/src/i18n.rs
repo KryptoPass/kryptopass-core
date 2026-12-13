@@ -56,28 +56,34 @@ pub fn tr(source: &str) -> String {
     let (Some(domain), Ok(message)) = (domain(), CString::new(source)) else {
         return source.to_owned();
     };
-    // SAFETY: both pointers are valid NUL-terminated strings; gettext returns
-    // either `message` or a string owned by the loaded catalog.
-    unsafe {
-        let translated = dgettext(domain.as_ptr(), message.as_ptr());
-        if translated.is_null() || translated == message.as_ptr() {
-            return source.to_owned();
-        }
-        CStr::from_ptr(translated).to_string_lossy().into_owned()
+    // SAFETY: both pointers are valid NUL-terminated strings that outlive the call.
+    let translated = unsafe { dgettext(domain.as_ptr(), message.as_ptr()) };
+    if translated.is_null() || translated == message.as_ptr() {
+        return source.to_owned();
     }
+    // SAFETY: gettext returned a non-null pointer other than `message`, so it is a
+    // NUL-terminated string owned by the loaded catalog, which is never unloaded.
+    unsafe { CStr::from_ptr(translated) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn domain() -> Option<&'static CString> {
     DOMAIN
         .get_or_init(|| {
             let domain = CString::new(kryptopass_approval::APP_ID).ok()?;
-            // SAFETY: valid NUL-terminated strings that outlive the calls.
-            unsafe {
-                if let Some(directory) = catalog_directory().and_then(|directory| {
-                    CString::new(directory.into_os_string().into_encoded_bytes()).ok()
-                }) {
+            if let Some(directory) = catalog_directory().and_then(|directory| {
+                CString::new(directory.into_os_string().into_encoded_bytes()).ok()
+            }) {
+                // SAFETY: valid NUL-terminated strings that outlive the call;
+                // gettext copies both.
+                unsafe {
                     bindtextdomain(domain.as_ptr(), directory.as_ptr());
                 }
+            }
+            // SAFETY: valid NUL-terminated strings that outlive the call;
+            // gettext copies both.
+            unsafe {
                 bind_textdomain_codeset(domain.as_ptr(), c"UTF-8".as_ptr());
             }
             Some(domain)

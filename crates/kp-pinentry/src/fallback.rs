@@ -208,14 +208,17 @@ fn spawn(program: &Path, arguments: &[OsString]) -> io::Result<Child> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    // SAFETY: prctl is async-signal-safe and touches no memory of the parent.
+    let die_with_parent = || {
+        // SAFETY: PR_SET_PDEATHSIG takes only scalars and affects the child alone.
+        if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // SAFETY: the hook runs in the forked child before exec and only calls
+    // prctl, which is async-signal-safe and allocates nothing.
     unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        command.pre_exec(die_with_parent);
     }
     command.spawn()
 }

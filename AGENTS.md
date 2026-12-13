@@ -82,6 +82,9 @@ cualquier cambio de formato se registra ahí antes de implementarlo en un lado.
   otro dispositivo, almacén create-only y recibo con desafío.
 - Sin secretos en texto plano como fallback ni en logs. Primitivas y protocolos
   con bibliotecas estándar, nunca implementados a mano.
+- `unsafe`: una sola operación por bloque, cada bloque con `// SAFETY:` que diga
+  por qué es correcto, y cada `unsafe fn` con su sección `# Safety`. Lo exigen
+  los lints del workspace (`Cargo.toml`); no se silencian con `allow`.
 - No versionar claves privadas de prueba en binarios, assets ni Base64: se
   generan localmente y se comparten entre builds debug con
   `KP_SYNTHETIC_FIXTURE_DIR`. Release no las incorpora. No regenerar en silencio

@@ -18,7 +18,17 @@ authors = ["KryptoPass contributors"]
 [workspace.metadata.kryptopass]
 app-id = "org.kryptopass.desktop"
 
+[workspace.lints.rust]
+# Every unsafe operation inside an unsafe fn needs its own unsafe block.
+unsafe_op_in_unsafe_fn = "deny"
+
 [workspace.lints.clippy]
+# Every unsafe block states why it is sound (`// SAFETY: ...`), one
+# unsafe operation per block, and every unsafe fn documents its contract.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+missing_safety_doc = "deny"
+unnecessary_safety_comment = "deny"
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"

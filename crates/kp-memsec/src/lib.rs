@@ -260,7 +260,11 @@ impl SensitiveText {
         Ok(Self(bytes))
     }
     pub fn as_str(&self) -> &str {
-        // Only validated UTF-8 enters this wrapper; all mutation preserves boundaries.
+        // SAFETY: every way in starts from UTF-8 (`from_utf8` validates; the
+        // `From`, `FromIterator`, `push*` and `Deserialize` paths take `&str`,
+        // `String` or `char`), and every mutation keeps char boundaries
+        // (`truncate` asserts one, `remove` cuts a whole char, `zeroize` and
+        // `clear` leave zero bytes or nothing). The inner bytes are private.
         unsafe { std::str::from_utf8_unchecked(self.0.as_slice()) }
     }
     pub fn as_bytes(&self) -> &[u8] {

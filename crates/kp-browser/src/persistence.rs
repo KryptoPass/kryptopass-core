@@ -132,10 +132,15 @@ fn validate_uuid(label: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+fn effective_uid() -> libc::uid_t {
+    // SAFETY: geteuid takes no arguments, cannot fail and touches no memory.
+    unsafe { libc::geteuid() }
+}
+
 fn validate_directory(metadata: &std::fs::Metadata) -> Result<()> {
     ensure!(metadata.is_dir(), "browser store parent is not a directory");
     ensure!(
-        metadata.uid() == unsafe { libc::geteuid() },
+        metadata.uid() == effective_uid(),
         "browser store parent is not owned by the effective user"
     );
     ensure!(
@@ -152,7 +157,7 @@ fn validate_file(file: &File) -> Result<()> {
         "browser store path is not a regular file"
     );
     ensure!(
-        metadata.uid() == unsafe { libc::geteuid() },
+        metadata.uid() == effective_uid(),
         "browser store file is not owned by the effective user"
     );
     ensure!(
@@ -176,6 +181,7 @@ fn open_store_directory(path: &Path) -> Result<(File, CString)> {
     };
 
     let start = if parent.is_absolute() { c"/" } else { c"." };
+    // SAFETY: `start` is a NUL-terminated C string literal; open only reads it.
     let start_fd = unsafe {
         libc::open(
             start.as_ptr(),
@@ -185,6 +191,8 @@ fn open_store_directory(path: &Path) -> Result<(File, CString)> {
     if start_fd < 0 {
         return Err(std::io::Error::last_os_error()).context("open browser store path root");
     }
+    // SAFETY: `start_fd` is a fresh descriptor from a successful open that
+    // nothing else owns; the File becomes its only owner and closes it.
     let mut directory = unsafe { File::from_raw_fd(start_fd) };
 
     for component in parent.components() {
@@ -197,6 +205,8 @@ fn open_store_directory(path: &Path) -> Result<(File, CString)> {
                 .context("browser store parent path contains a NUL byte")?,
             Component::Prefix(_) => bail!("unsupported browser store path prefix"),
         };
+        // SAFETY: `directory` is an open descriptor kept alive by its File, and
+        // `component` is a NUL-terminated CString that outlives the call.
         let next_fd = unsafe {
             libc::openat(
                 directory.as_raw_fd(),
@@ -208,6 +218,8 @@ fn open_store_directory(path: &Path) -> Result<(File, CString)> {
             return Err(std::io::Error::last_os_error())
                 .context("open browser store parent without following symlinks");
         }
+        // SAFETY: `next_fd` is a fresh descriptor from a successful openat that
+        // nothing else owns; the previous File is dropped and closes its own.
         directory = unsafe { File::from_raw_fd(next_fd) };
     }
 
@@ -215,6 +227,8 @@ fn open_store_directory(path: &Path) -> Result<(File, CString)> {
 }
 
 fn read_existing_store(directory: &File, file_name: &CString) -> Result<Option<Store>> {
+    // SAFETY: `directory` is an open descriptor kept alive by the borrowed File,
+    // and `file_name` is a NUL-terminated CString that outlives the call.
     let fd = unsafe {
         libc::openat(
             directory.as_raw_fd(),
@@ -230,6 +244,8 @@ fn read_existing_store(directory: &File, file_name: &CString) -> Result<Option<S
         return Err(error).context("open browser store without following symlinks");
     }
 
+    // SAFETY: `fd` is a fresh descriptor from a successful openat that nothing
+    // else owns; the File becomes its only owner and closes it.
     let file = unsafe { File::from_raw_fd(fd) };
     validate_file(&file)?;
     let bytes = read_bounded(file)?;
@@ -286,6 +302,8 @@ fn write_atomically(
         _ => {}
     }
 
+    // SAFETY: both descriptors are the open `directory`, and both names are
+    // NUL-terminated CStrings that outlive the call.
     let rename_result = unsafe {
         libc::renameat(
             directory.as_raw_fd(),
@@ -308,6 +326,8 @@ fn create_temp_file(directory: &File) -> Result<(CString, File)> {
     for _ in 0..8 {
         let temp_name = CString::new(format!(".kryptopass-browser-{}.tmp", Uuid::new_v4()))
             .context("encode temporary browser store file name")?;
+        // SAFETY: `directory` is an open descriptor kept alive by the borrowed
+        // File, and `temp_name` is a NUL-terminated CString that outlives the call.
         let fd = unsafe {
             libc::openat(
                 directory.as_raw_fd(),
@@ -324,8 +344,11 @@ fn create_temp_file(directory: &File) -> Result<(CString, File)> {
             return Err(error).context("create temporary browser store");
         }
 
+        // SAFETY: `fd` is a fresh descriptor from a successful openat that
+        // nothing else owns; the File becomes its only owner and closes it.
         let file = unsafe { File::from_raw_fd(fd) };
         let validation = (|| {
+            // SAFETY: `file` owns an open descriptor that outlives the call.
             if unsafe { libc::fchmod(file.as_raw_fd(), 0o600) } < 0 {
                 return Err(std::io::Error::last_os_error())
                     .context("set temporary browser store mode");
@@ -333,6 +356,8 @@ fn create_temp_file(directory: &File) -> Result<(CString, File)> {
             validate_file(&file).context("validate temporary browser store")
         })();
         if let Err(error) = validation {
+            // SAFETY: `directory` is open and `temp_name` is a NUL-terminated
+            // CString; the result is ignored because this is best-effort cleanup.
             unsafe {
                 libc::unlinkat(directory.as_raw_fd(), temp_name.as_ptr(), 0);
             }
@@ -352,6 +377,8 @@ struct TempFileGuard<'a> {
 impl Drop for TempFileGuard<'_> {
     fn drop(&mut self) {
         if !self.renamed {
+            // SAFETY: the borrowed `directory` is open and `name` is a
+            // NUL-terminated CString; best-effort cleanup, result ignored.
             unsafe {
                 libc::unlinkat(self.directory.as_raw_fd(), self.name.as_ptr(), 0);
             }

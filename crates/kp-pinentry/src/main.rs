@@ -21,9 +21,12 @@ fn harden() {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `none` is a valid rlimit that outlives the call; prctl takes scalars.
+    // SAFETY: `none` is a valid rlimit that outlives the call.
     unsafe {
         libc::setrlimit(libc::RLIMIT_CORE, &none);
+    }
+    // SAFETY: PR_SET_DUMPABLE takes only scalars and affects this process alone.
+    unsafe {
         libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
 }

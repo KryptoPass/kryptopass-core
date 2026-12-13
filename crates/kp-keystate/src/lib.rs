@@ -74,11 +74,13 @@ struct StopSignal {
 impl StopSignal {
     fn new() -> Self {
         #[cfg(target_os = "linux")]
-        // SAFETY: eventfd has no preconditions.
-        let event = unsafe {
+        let event = {
             use std::os::fd::FromRawFd;
-            let fd = libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC);
-            (fd >= 0).then(|| std::os::fd::OwnedFd::from_raw_fd(fd))
+            // SAFETY: eventfd takes only scalars and has no preconditions.
+            let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            // SAFETY: `fd` is a fresh descriptor from a successful eventfd that
+            // nothing else owns; OwnedFd becomes its only owner and closes it.
+            (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
         };
         Self {
             flag: AtomicBool::new(false),

@@ -54,17 +54,20 @@ fn page_size() -> usize {
     *PAGE.get_or_init(|| {
         #[cfg(unix)]
         {
-            // sysconf has no pointer arguments; nonpositive results mean unavailable.
+            // SAFETY: sysconf takes no pointers and has no preconditions; a
+            // nonpositive result only means the value is unavailable.
             let value = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
             if value > 0 { value as usize } else { 4096 }
         }
         #[cfg(windows)]
         {
             let mut info = std::mem::MaybeUninit::uninit();
+            // SAFETY: `info` is a writable SYSTEM_INFO that outlives the call.
             unsafe {
                 windows_sys::Win32::System::SystemInformation::GetSystemInfo(info.as_mut_ptr());
-                info.assume_init().dwPageSize as usize
             }
+            // SAFETY: GetSystemInfo cannot fail and always fills the whole struct.
+            unsafe { info.assume_init() }.dwPageSize as usize
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -77,8 +80,9 @@ fn limits() -> (Option<u64>, Option<u64>) {
     #[cfg(unix)]
     {
         let mut value = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-        // getrlimit initializes value only on success.
+        // SAFETY: `value` is a writable rlimit that outlives the call.
         if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, value.as_mut_ptr()) } == 0 {
+            // SAFETY: getrlimit returned 0, so it initialized `value`.
             let value = unsafe { value.assume_init() };
             // rlim_t is narrower on some Unix targets.
             #[allow(clippy::unnecessary_cast)]
@@ -150,8 +154,11 @@ pub(crate) struct Region {
     size: usize,
     pub status: ProtectionStatus,
 }
-// Each region exclusively owns its allocation. Shared access exposes immutable bytes only.
+// SAFETY: a region exclusively owns its mapping and nothing else points into
+// it, so moving it to another thread moves sole ownership with it.
 unsafe impl Send for Region {}
+// SAFETY: `&Region` only exposes `bytes()` (shared, immutable); mutation needs
+// `&mut Region`, so concurrent shared access never races.
 unsafe impl Sync for Region {}
 
 impl Region {
@@ -219,7 +226,8 @@ impl Region {
                         false
                     }
                 };
-                // Region is page aligned, exclusively owned, readable and writable for size bytes.
+                // SAFETY: `ptr` is a fresh page-aligned mapping of `size`
+                // readable and writable bytes that this region exclusively owns.
                 let locked = lock && unsafe { memsec::mlock(ptr.as_ptr(), size) };
                 if lock && !locked {
                     budget().locked -= size;
@@ -253,14 +261,17 @@ impl Region {
     pub fn bytes(&self) -> &[u8] {
         match &self.storage {
             Storage::Heap(bytes) => bytes,
-            // Mapping remains allocated for self's lifetime and size was checked at creation.
+            // SAFETY: the mapping stays allocated and initialized (zero-filled
+            // by mmap) for `self`'s lifetime, and `size <= isize::MAX` was
+            // checked in `new`; the shared borrow of `self` forbids writers.
             Storage::Mapping(ptr) => unsafe { std::slice::from_raw_parts(ptr.as_ptr(), self.size) },
         }
     }
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         match &mut self.storage {
             Storage::Heap(bytes) => bytes,
-            // Exclusive borrow prevents overlapping access to this owned mapping.
+            // SAFETY: as in `bytes`, and the exclusive borrow of `self`
+            // guarantees no other reference into the mapping exists.
             Storage::Mapping(ptr) => unsafe {
                 std::slice::from_raw_parts_mut(ptr.as_ptr(), self.size)
             },
@@ -273,8 +284,10 @@ impl Drop for Region {
         match self.storage {
             Storage::Mapping(ptr) => {
                 // memsec also wipes; never call it for an unowned/unlocked range.
-                let unlocked =
-                    !self.status.locked || unsafe { memsec::munlock(ptr.as_ptr(), self.size) };
+                let unlocked = !self.status.locked
+                    // SAFETY: the range is this region's own mapping and was
+                    // locked by `new` (status.locked), and it is still mapped.
+                    || unsafe { memsec::munlock(ptr.as_ptr(), self.size) };
                 let released = unmap(ptr, self.size);
                 let mut b = budget();
                 if self.status.locked && (unlocked || released) {
@@ -294,6 +307,8 @@ impl Drop for Region {
 fn map(size: usize) -> Option<NonNull<u8>> {
     #[cfg(unix)]
     {
+        // SAFETY: an anonymous private mapping with a null hint touches no
+        // existing memory; failure is reported as MAP_FAILED and checked below.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -314,6 +329,8 @@ fn map(size: usize) -> Option<NonNull<u8>> {
     {
         use windows_sys::Win32::System::Memory::*;
         NonNull::new(
+            // SAFETY: a fresh allocation with a null base touches no existing
+            // memory; failure returns null, which NonNull::new rejects.
             unsafe {
                 VirtualAlloc(
                     std::ptr::null(),
@@ -334,11 +351,15 @@ fn map(size: usize) -> Option<NonNull<u8>> {
 fn unmap(ptr: NonNull<u8>, size: usize) -> bool {
     #[cfg(unix)]
     {
+        // SAFETY: `ptr`/`size` are exactly a mapping created by `map` that the
+        // dropping region owns; no reference into it outlives this call.
         unsafe { libc::munmap(ptr.as_ptr().cast(), size) == 0 }
     }
     #[cfg(windows)]
     {
         let _ = size;
+        // SAFETY: `ptr` is the base of an allocation made by `map` that the
+        // dropping region owns; MEM_RELEASE with size 0 frees exactly it.
         unsafe {
             windows_sys::Win32::System::Memory::VirtualFree(
                 ptr.as_ptr().cast(),
@@ -356,10 +377,14 @@ fn unmap(ptr: NonNull<u8>, size: usize) -> bool {
 fn exclude_dump(ptr: NonNull<u8>, size: usize) -> bool {
     #[cfg(target_os = "linux")]
     {
+        // SAFETY: advice on this region's own fresh mapping; MADV_DONTDUMP
+        // changes no contents, only core-dump inclusion.
         unsafe { libc::madvise(ptr.as_ptr().cast(), size, libc::MADV_DONTDUMP) == 0 }
     }
     #[cfg(any(target_os = "freebsd", target_os = "dragonfly"))]
     {
+        // SAFETY: advice on this region's own fresh mapping; MADV_NOCORE
+        // changes no contents, only core-dump inclusion.
         unsafe { libc::madvise(ptr.as_ptr().cast(), size, libc::MADV_NOCORE) == 0 }
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly")))]

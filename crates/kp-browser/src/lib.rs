@@ -407,6 +407,7 @@ pub fn start(app_id: &str, version: &str) -> anyhow::Result<Server> {
             .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is missing"))?,
     );
     let metadata = std::fs::symlink_metadata(&runtime)?;
+    // SAFETY: geteuid takes no arguments, cannot fail and touches no memory.
     let uid = unsafe { libc::geteuid() };
     anyhow::ensure!(
         runtime.is_absolute()

@@ -130,8 +130,10 @@ fn isolated_process_contract() {
             rlim_cur: 0,
             rlim_max: 0,
         };
-        // This process is a dedicated child; disabling its dumps cannot alter the parent.
-        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) }, 0);
+        // SAFETY: `limit` is a valid rlimit that outlives the call. This process is a
+        // dedicated child; disabling its dumps cannot alter the parent.
+        let result = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) };
+        assert_eq!(result, 0);
     }
     let initial = memory_diagnostics();
     assert_eq!(initial.dedicated_regions, 0);
@@ -189,8 +191,10 @@ fn isolated_process_contract() {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            // Limit mutation is confined to this disposable test process.
-            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+            // SAFETY: `limit` is a valid rlimit that outlives the call. Limit
+            // mutation is confined to this disposable test process.
+            let result = unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) };
+            assert_eq!(result, 0);
             assert_eq!(memory_diagnostics().memlock_soft, Some(0));
             let mut bytes = SensitiveBytes::from(&b"still-usable"[..]);
             assert!(!bytes.protection_status().locked);

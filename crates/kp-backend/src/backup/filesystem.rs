@@ -270,9 +270,10 @@ pub(super) fn ensure_private_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid takes no arguments, cannot fail and touches no memory.
+        let effective_uid = unsafe { libc::geteuid() };
         ensure!(
-            metadata.uid() == unsafe { libc::geteuid() }
-                && metadata.permissions().mode() & 0o7777 == 0o700,
+            metadata.uid() == effective_uid && metadata.permissions().mode() & 0o7777 == 0o700,
             "restore destination must be owned by the current user with mode 0700"
         );
     }

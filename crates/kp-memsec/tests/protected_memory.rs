@@ -252,8 +252,10 @@ fn isolated_protected_memory_contract() {
             rlim_cur: 0,
             rlim_max: 0,
         };
-        // Only the disposable child loses dump permission and mutable resource limits.
-        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) }, 0);
+        // SAFETY: `limit` is a valid rlimit that outlives the call. Only the
+        // disposable child loses dump permission and mutable resource limits.
+        let result = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) };
+        assert_eq!(result, 0);
     }
     assert_no_reservations();
     match case.as_str() {
@@ -295,8 +297,10 @@ fn isolated_protected_memory_contract() {
                 rlim_cur: 0,
                 rlim_max: 0,
             };
-            // The parent process keeps its original memlock limits.
-            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) }, 0);
+            // SAFETY: `limit` is a valid rlimit that outlives the call. The parent
+            // process keeps its original memlock limits.
+            let result = unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &limit) };
+            assert_eq!(result, 0);
             assert_eq!(memory_diagnostics().memlock_soft, Some(0));
             for capacity in [0, 1, memory_diagnostics().page_size + 1] {
                 assert_eq!(
