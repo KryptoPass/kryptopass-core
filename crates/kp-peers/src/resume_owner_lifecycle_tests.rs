@@ -210,6 +210,7 @@ fn start_owner_watcher(
         network_settings_error: false,
         network_guard: None,
         route_snapshot_unavailable: false,
+        saved_peer_routes: std::collections::BTreeMap::new(),
         synthetic_controls: HashMap::new(),
         synthetic_transfers: std::collections::BTreeMap::new(),
     };

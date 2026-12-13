@@ -239,9 +239,38 @@ impl PeerHost {
         &self,
     ) -> Result<std::collections::BTreeMap<DeviceId, RelayRoute>, PeerError> {
         internet_routes::read(
+            internet_routes::RouteBook::Hosted,
             &self.directory,
             self.identity.device_id(),
             &self.trusted_peers()?,
+        )
+    }
+
+    /// The rooms trusted peers announced they listen in for this device.
+    pub fn peer_internet_routes(
+        &self,
+    ) -> Result<std::collections::BTreeMap<DeviceId, RelayRoute>, PeerError> {
+        internet_routes::read(
+            internet_routes::RouteBook::Peer,
+            &self.directory,
+            self.identity.device_id(),
+            &self.trusted_peers()?,
+        )
+    }
+
+    /// Saves the room a trusted peer announced inside an authenticated session.
+    pub fn set_peer_internet_route(
+        &self,
+        peer: DeviceId,
+        route: &RelayRoute,
+    ) -> Result<(), PeerError> {
+        self.lookup(peer)?;
+        internet_routes::write(
+            internet_routes::RouteBook::Peer,
+            &self.directory,
+            self.identity.device_id(),
+            peer,
+            Some(route),
         )
     }
 
@@ -249,6 +278,7 @@ impl PeerHost {
     pub fn set_internet_route(&self, peer: DeviceId, route: &RelayRoute) -> Result<(), PeerError> {
         self.lookup(peer)?;
         internet_routes::write(
+            internet_routes::RouteBook::Hosted,
             &self.directory,
             self.identity.device_id(),
             peer,
@@ -378,7 +408,12 @@ impl PeerHost {
             .lookup_trusted_peer(&peer)
             .map_err(map_forget_trust_error)?;
         profile_trust::keep_forgotten_author(&self.directory, &identity)?;
-        internet_routes::write(&self.directory, self.identity.device_id(), peer, None)?;
+        for book in [
+            internet_routes::RouteBook::Hosted,
+            internet_routes::RouteBook::Peer,
+        ] {
+            internet_routes::write(book, &self.directory, self.identity.device_id(), peer, None)?;
+        }
         kryptopass_store::aliases::forget(&self.directory, self.identity.device_id(), peer)
             .map_err(|_| PeerError::Profile)?;
         store
@@ -401,7 +436,7 @@ impl PeerHost {
         SqliteTrustStore::validate_reset_targets(directory).map_err(|_| PeerError::Profile)?;
         kryptopass_store::aliases::validate_reset_targets(directory)
             .map_err(|_| PeerError::Profile)?;
-        internet_routes::validate_target(directory)?;
+        internet_routes::validate_targets(directory)?;
         validate_reset_profile_artifacts(directory, false, false)?;
 
         internet_routes::reset(directory)?;

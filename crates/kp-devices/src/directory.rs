@@ -49,6 +49,10 @@ pub struct DeviceDirectorySnapshot {
     /// The name each peer gave itself in its last session hello, already
     /// cleaned for display. Unverified: it is never used to identify a device.
     pub peer_names: BTreeMap<DeviceId, String>,
+    /// The Internet room each peer announced in its current or last session,
+    /// to dial it later. Routing only: a session through it is still
+    /// authenticated with Noise against the trusted identity.
+    pub peer_routes: BTreeMap<DeviceId, AnnouncedRoute>,
 }
 
 impl DeviceDirectorySnapshot {
@@ -132,6 +136,7 @@ impl DeviceDirectory {
             revision: 0,
             devices: Vec::new(),
             peer_names: BTreeMap::new(),
+            peer_routes: BTreeMap::new(),
         });
         let (snapshots, _receiver) = watch::channel(initial);
         Self {
@@ -206,11 +211,25 @@ impl DeviceDirectory {
             })
             .map(|(id, name)| (*id, name.clone()))
             .collect();
+        // Same for an announced room.
+        let peer_routes = current
+            .peer_routes
+            .iter()
+            .filter(|(id, _)| {
+                current.get(id).is_some_and(|previous| {
+                    devices
+                        .iter()
+                        .any(|device| device.identity == previous.identity)
+                })
+            })
+            .map(|(id, route)| (*id, route.clone()))
+            .collect();
         self.snapshots
             .send_replace(Arc::new(DeviceDirectorySnapshot {
                 revision: next_revision,
                 devices,
                 peer_names,
+                peer_routes,
             }));
         Ok(())
     }
@@ -364,6 +383,37 @@ impl DeviceDirectory {
     }
 
     /// Records the name `peer` gave itself in the hello of this exact generation.
+    /// Records the room the peer announced in this session. Only the current
+    /// session of a trusted peer may set it.
+    pub(crate) fn set_peer_route_for_generation(
+        &self,
+        peer: &PublicIdentity,
+        generation: u64,
+        route: AnnouncedRoute,
+    ) -> Result<(), DeviceDirectoryError> {
+        let _mutation = self.lock_mutations()?;
+        let current = self.snapshot();
+        current
+            .get(&peer.device_id)
+            .filter(|device| {
+                device.trust == TrustState::Trusted
+                    && device.identity == *peer
+                    && device.connection_generation == generation
+            })
+            .ok_or(DeviceDirectoryError::PeerNotTrusted)?;
+        if current.peer_routes.get(&peer.device_id) == Some(&route) {
+            return Ok(());
+        }
+        let mut next = (*current).clone();
+        next.peer_routes.insert(peer.device_id, route);
+        next.revision = current
+            .revision
+            .checked_add(1)
+            .ok_or(DeviceDirectoryError::RevisionExhausted)?;
+        self.snapshots.send_replace(Arc::new(next));
+        Ok(())
+    }
+
     pub(crate) fn set_peer_name_for_generation(
         &self,
         peer: &PublicIdentity,

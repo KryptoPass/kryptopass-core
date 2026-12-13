@@ -174,6 +174,8 @@ struct OwnerRuntime {
     network_settings_error: bool,
     network_guard: Option<NetworkPolicyGuard>,
     route_snapshot_unavailable: bool,
+    /// Peer-announced rooms already written to the profile, to write only changes.
+    saved_peer_routes: BTreeMap<DeviceId, kryptopass_devices::AnnouncedRoute>,
 }
 
 impl ResumeProcessOwner {
@@ -457,6 +459,7 @@ async fn run_owner(
         network_settings_error: false,
         network_guard: None,
         route_snapshot_unavailable: false,
+        saved_peer_routes: BTreeMap::new(),
     };
     let mut interface_refresh = interval(MDNS_REFRESH_INTERVAL);
     let mut listener_retry = interval(LISTENER_RETRY_INTERVAL);
@@ -561,6 +564,7 @@ async fn run_owner(
                         let snapshot = devices.snapshot();
                         if snapshot.revision != state.last_snapshot_revision {
                             state.last_snapshot_revision = snapshot.revision;
+                            state.save_peer_routes(&snapshot);
                             snapshots.send_modify(|value| {
                                 value.ready = state.ready.clone();
                                 value.devices = Some(snapshot);
@@ -784,6 +788,51 @@ impl OwnerRuntime {
             synthetic_transfers: self.synthetic_transfers.clone(),
         });
         Ok(ready)
+    }
+
+    /// Writes the rooms peers announced since the last save. A failure is
+    /// logged and retried on the next directory change; it never ends a session.
+    fn save_peer_routes(&mut self, snapshot: &DeviceDirectorySnapshot) {
+        let Some(host) = self.host.as_ref() else {
+            return;
+        };
+        for (peer, announced) in &snapshot.peer_routes {
+            if self.saved_peer_routes.get(peer) == Some(announced) {
+                continue;
+            }
+            let peer_hex = super::hex(peer.as_bytes());
+            let short = &peer_hex[..8];
+            let route = match kryptopass_lan::RelayRoute::new(
+                &announced.relay_origin,
+                announced.room,
+            ) {
+                Ok(route) => route,
+                Err(error) => {
+                    tracing::warn!(phase = "peer_route_save", peer = short, reason = ?error, "announced room rejected");
+                    self.saved_peer_routes.insert(*peer, announced.clone());
+                    continue;
+                }
+            };
+            match host.set_peer_internet_route(*peer, &route) {
+                Ok(()) => {
+                    tracing::info!(
+                        phase = "peer_route_save",
+                        peer = short,
+                        relay = route.relay_origin(),
+                        saved = true,
+                        "peer room saved"
+                    );
+                    self.saved_peer_routes.insert(*peer, announced.clone());
+                }
+                Err(error) => tracing::warn!(
+                    phase = "peer_route_save",
+                    peer = short,
+                    saved = false,
+                    reason = ?error,
+                    "peer room not saved"
+                ),
+            }
+        }
     }
 
     async fn refresh_trust(

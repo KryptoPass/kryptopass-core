@@ -159,6 +159,39 @@ pub(crate) async fn run_connected_session<T: PeerTransport>(
 }
 
 impl<T: PeerTransport> Connected<'_, T> {
+    /// Keeps the room the peer listens in for this device. The protocol layer
+    /// already checked the origin and the room; a stale session is ignored.
+    fn on_route_announcement(&self, route: proto::RouteAnnouncement) {
+        let Ok(room) = <[u8; 32]>::try_from(route.room.as_slice()) else {
+            tracing::warn!(
+                phase = "route_announcement",
+                reason = "room_length",
+                "peer route ignored"
+            );
+            return;
+        };
+        let announced = AnnouncedRoute {
+            relay_origin: route.relay_origin,
+            room,
+        };
+        match self
+            .directory
+            .set_peer_route_for_generation(&self.peer, self.generation, announced)
+        {
+            Ok(()) => tracing::info!(
+                phase = "route_announcement",
+                recorded = true,
+                "peer route recorded"
+            ),
+            Err(error) => tracing::info!(
+                phase = "route_announcement",
+                recorded = false,
+                reason = ?error,
+                "peer route ignored"
+            ),
+        }
+    }
+
     /// Revoked trust or a newer session for the same peer ends this one.
     fn ensure_current(&self) -> Step {
         if self
@@ -439,10 +472,8 @@ impl<T: PeerTransport> Connected<'_, T> {
             (proto::MessageType::VaultKeys, MessagePayload::VaultKeys(keys)) => {
                 self.on_vault_keys(keys)
             }
-            // This computer hosts Internet rooms and never dials one, so a
-            // peer's room is not stored yet; it is still a valid message.
-            (proto::MessageType::RouteAnnouncement, MessagePayload::RouteAnnouncement(_)) => {
-                tracing::info!("Peer announced its Internet route; not stored on this device");
+            (proto::MessageType::RouteAnnouncement, MessagePayload::RouteAnnouncement(route)) => {
+                self.on_route_announcement(route);
                 Ok(())
             }
             (
