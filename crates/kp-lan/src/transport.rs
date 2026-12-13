@@ -13,7 +13,7 @@ use webrtc::{
     peer_connection::PeerConnection,
 };
 
-use crate::{NetworkPolicyError, NetworkPolicyGuard};
+use kryptopass_net::{NetworkPolicyError, NetworkPolicyGuard};
 
 const DATACHANNEL_MESSAGE_MAX: usize = 16_384;
 const FRAGMENT_HEADER_SIZE: usize = 9;

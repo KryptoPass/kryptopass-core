@@ -11,11 +11,14 @@ use url::{Host, Url};
 use webrtc::peer_connection::{RTCIceServer, RTCIceTransportPolicy};
 use zeroize::Zeroize;
 
+use kryptopass_net::{
+    NetworkPolicyGuard, NetworkPrivacyPolicy, NetworkUse, internet_udp_bind_addresses,
+    is_supported_internet_address,
+};
+
 use crate::{
     LanError,
-    address::{internet_udp_bind_addresses, is_supported_internet_address},
     host::{CandidatePolicy, negotiate_offer_answer},
-    privacy::{NetworkPolicyGuard, NetworkPrivacyPolicy, NetworkUse},
     turn::fetch_credentials,
 };
 

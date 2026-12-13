@@ -52,3 +52,13 @@ pub enum LanError {
     #[error("the local network privacy policy blocked the connection")]
     NetworkPolicy,
 }
+
+impl From<kryptopass_net::NetError> for LanError {
+    fn from(error: kryptopass_net::NetError) -> Self {
+        match error {
+            kryptopass_net::NetError::InvalidAddress => Self::InvalidAddress,
+            kryptopass_net::NetError::NoLanAddress => Self::NoLanAddress,
+            kryptopass_net::NetError::AddressDiscovery => Self::AddressDiscovery,
+        }
+    }
+}

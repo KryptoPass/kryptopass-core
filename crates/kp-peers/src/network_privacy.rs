@@ -7,7 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kryptopass_lan::{NetworkPrivacyPolicy, SignalingServer};
+use kryptopass_lan::SignalingServer;
+use kryptopass_net::NetworkPrivacyPolicy;
 
 use super::PeerError;
 

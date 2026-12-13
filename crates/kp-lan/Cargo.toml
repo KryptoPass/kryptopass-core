@@ -17,6 +17,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.3"
 if-addrs = "0.15"
 kp-protocol = { path = "../kp-protocol" }
+kryptopass_net = { package = "kp-net", path = "../kp-net" }
 mdns-sd = "=0.21.5"
 kryptopass_transport = { package = "kp-transport", path = "../kp-transport" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "stream"] }

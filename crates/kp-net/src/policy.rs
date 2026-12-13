@@ -319,17 +319,19 @@ impl RouteSnapshotSource for SystemRouteSnapshot {
                 (interface.name, ip)
             })
             .collect();
-        let mut ipv4_routes = Vec::new();
-        let mut ipv6_routes = Vec::new();
-        let mut resolvers = Vec::new();
-
         // Linux exposes route and resolver configuration without privileged
         // APIs. Parse and sort stable fields only; /proc counters change during
         // ordinary traffic and must not churn an established session guard.
         #[cfg(target_os = "linux")]
-        read_linux_routes(&mut ipv4_routes, &mut ipv6_routes)?;
-        #[cfg(target_os = "linux")]
-        read_resolver_config(&mut resolvers)?;
+        let (ipv4_routes, ipv6_routes, resolvers) = {
+            let (mut ipv4_routes, mut ipv6_routes, mut resolvers) =
+                (Vec::new(), Vec::new(), Vec::new());
+            read_linux_routes(&mut ipv4_routes, &mut ipv6_routes)?;
+            read_resolver_config(&mut resolvers)?;
+            (ipv4_routes, ipv6_routes, resolvers)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (ipv4_routes, ipv6_routes, resolvers) = (Vec::new(), Vec::new(), Vec::new());
 
         // Also capture the source selected by the OS for IPv4 and IPv6 default
         // route lookups. UDP connect performs a local route selection only.
@@ -378,7 +380,7 @@ impl RouteSnapshotSource for SystemRouteSnapshot {
 /// (WireGuard, tun-based VPNs, PPP, IP-in-IP, GRE) carry no link-layer header;
 /// physical, bridge, and virtual Ethernet devices report ARPHRD_ETHER instead.
 #[cfg(target_os = "linux")]
-pub(crate) fn is_tunnel_interface(name: &str) -> Result<bool, NetworkPolicyError> {
+pub fn is_tunnel_interface(name: &str) -> Result<bool, NetworkPolicyError> {
     // ARPHRD_PPP, ARPHRD_TUNNEL, ARPHRD_TUNNEL6, ARPHRD_SIT, ARPHRD_IPGRE,
     // ARPHRD_IP6GRE and ARPHRD_NONE from <linux/if_arp.h>.
     const TUNNEL_LINK_TYPES: [u16; 7] = [512, 768, 769, 776, 778, 823, 65534];
@@ -394,7 +396,7 @@ pub(crate) fn is_tunnel_interface(name: &str) -> Result<bool, NetworkPolicyError
 
 /// Other platforms have no tunnel classifier yet, so VPN coverage stays unverifiable.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn is_tunnel_interface(_name: &str) -> Result<bool, NetworkPolicyError> {
+pub fn is_tunnel_interface(_name: &str) -> Result<bool, NetworkPolicyError> {
     Err(NetworkPolicyError::VpnUnverifiable)
 }
 
@@ -462,7 +464,7 @@ fn read_resolver_config(resolvers: &mut Vec<String>) -> Result<(), NetworkPolicy
 }
 
 /// Return the local source address chosen by the OS for a route destination.
-pub(crate) fn route_source_address(destination: IpAddr) -> Result<IpAddr, NetworkPolicyError> {
+pub fn route_source_address(destination: IpAddr) -> Result<IpAddr, NetworkPolicyError> {
     let socket = std::net::UdpSocket::bind(if destination.is_ipv4() {
         "0.0.0.0:0"
     } else {

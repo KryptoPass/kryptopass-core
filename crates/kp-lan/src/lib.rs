@@ -12,27 +12,17 @@
 //! optional discovery hint; a failure to start or register it does not prevent
 //! signaling on the returned TCP port.
 
-mod address;
 mod error;
 mod host;
 mod internet;
-mod privacy;
 mod server;
 mod transport;
 mod turn;
 
-pub use address::{
-    InterfaceKind, LanInterface, internet_udp_bind_addresses, local_addresses, local_interfaces,
-    os_selected_local_address, select_local_bind_address,
-};
 pub use error::LanError;
 pub use host::{LanHost, ReconnectHost, ResumeAttempt, ResumeListener};
 pub use internet::{
     IceServerConfig, InternetIceConfig, InternetIceTransportPolicy, RelayHost, RelayRoute,
-};
-pub use privacy::{
-    NetworkPolicyError, NetworkPolicyGuard, NetworkPrivacyPolicy, NetworkRouteSnapshot, NetworkUse,
-    RouteSnapshotSource, RouteStatus, VpnMode, VpnStatus,
 };
 pub use server::{
     DEFAULT_SIGNALING_SERVER, ServerCheck, SignalingServer, TurnCheck, check_signaling_server,

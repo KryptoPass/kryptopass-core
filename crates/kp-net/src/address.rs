@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use crate::LanError;
-use crate::privacy::{is_tunnel_interface, route_source_address};
+use crate::NetError;
+use crate::policy::{is_tunnel_interface, route_source_address};
 
 /// Interface category for presenting a local network choice, never authorization.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,9 +23,9 @@ pub struct LanInterface {
 
 /// Lists supported interfaces with physical networks before VPNs and bridges.
 /// Names are only hints. No address range is treated as proof of interface type.
-pub fn local_interfaces() -> Result<Vec<LanInterface>, LanError> {
+pub fn local_interfaces() -> Result<Vec<LanInterface>, NetError> {
     let mut interfaces: Vec<_> = if_addrs::get_if_addrs()
-        .map_err(|_| LanError::AddressDiscovery)?
+        .map_err(|_| NetError::AddressDiscovery)?
         .into_iter()
         .filter(|interface| is_supported_address(interface.ip()) && is_lan_capable(interface))
         .map(|interface| {
@@ -77,7 +77,7 @@ pub fn local_interfaces() -> Result<Vec<LanInterface>, LanError> {
     });
     interfaces.dedup_by(|left, right| left.address == right.address);
     if interfaces.is_empty() {
-        return Err(LanError::NoLanAddress);
+        return Err(NetError::NoLanAddress);
     }
     Ok(interfaces)
 }
@@ -87,8 +87,8 @@ pub fn local_interfaces() -> Result<Vec<LanInterface>, LanError> {
 /// IPv4 private, link-local, and loopback addresses and IPv6 ULA/loopback
 /// addresses are included. IPv6 link-local addresses are excluded because an
 /// [`IpAddr`] does not carry the interface scope needed to connect to them.
-pub fn local_addresses() -> Result<Vec<IpAddr>, LanError> {
-    let interfaces = if_addrs::get_if_addrs().map_err(|_| LanError::AddressDiscovery)?;
+pub fn local_addresses() -> Result<Vec<IpAddr>, NetError> {
+    let interfaces = if_addrs::get_if_addrs().map_err(|_| NetError::AddressDiscovery)?;
     let mut addresses: Vec<_> = interfaces
         .into_iter()
         .filter(is_lan_capable)
@@ -98,7 +98,7 @@ pub fn local_addresses() -> Result<Vec<IpAddr>, LanError> {
     addresses.sort_unstable();
     addresses.dedup();
     if addresses.is_empty() {
-        return Err(LanError::NoLanAddress);
+        return Err(NetError::NoLanAddress);
     }
     Ok(addresses)
 }
@@ -191,7 +191,9 @@ pub fn select_local_bind_address(
         .or_else(|| system_selected.filter(|address| assigned.contains(address)))
 }
 
-pub(crate) fn is_supported_address(address: IpAddr) -> bool {
+/// Whether `address` is usable on a local segment: private, link-local or
+/// loopback IPv4, and IPv6 ULA or loopback.
+pub fn is_supported_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_supported_v4(address),
         IpAddr::V6(address) => is_supported_v6(address),
@@ -200,7 +202,7 @@ pub(crate) fn is_supported_address(address: IpAddr) -> bool {
 
 /// Internet ICE policy: admit routed unicast addresses, including global IPv6,
 /// plus private and local-link addresses useful for direct connectivity.
-pub(crate) fn is_supported_internet_address(address: IpAddr) -> bool {
+pub fn is_supported_internet_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_supported_internet_v4(address),
         IpAddr::V6(address) => is_supported_internet_v6(address),
@@ -209,9 +211,9 @@ pub(crate) fn is_supported_internet_address(address: IpAddr) -> bool {
 
 /// Bind WebRTC UDP sockets only to the local address selected by the OS for
 /// the relay's route. Never add other interfaces as ICE candidates.
-pub fn internet_udp_bind_addresses(route_address: IpAddr) -> Result<Vec<SocketAddr>, LanError> {
+pub fn internet_udp_bind_addresses(route_address: IpAddr) -> Result<Vec<SocketAddr>, NetError> {
     if !is_supported_internet_address(route_address) && !route_address.is_loopback() {
-        return Err(LanError::InvalidAddress);
+        return Err(NetError::InvalidAddress);
     }
     Ok(vec![SocketAddr::new(route_address, 0)])
 }

@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use std::{net::IpAddr, str::FromStr};
 
-use kryptopass_lan::{
-    InternetIceConfig, InternetIceTransportPolicy, NetworkPolicyError, NetworkPolicyGuard,
-    NetworkPrivacyPolicy, NetworkRouteSnapshot, NetworkUse, RelayHost, RelayRoute,
+use kryptopass_lan::{InternetIceConfig, InternetIceTransportPolicy, RelayHost, RelayRoute};
+use kryptopass_net::{
+    NetworkPolicyError, NetworkPolicyGuard, NetworkPrivacyPolicy, NetworkRouteSnapshot, NetworkUse,
     RouteSnapshotSource, VpnMode, VpnStatus, internet_udp_bind_addresses,
     select_local_bind_address,
 };

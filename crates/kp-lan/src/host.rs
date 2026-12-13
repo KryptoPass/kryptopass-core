@@ -31,12 +31,11 @@ use webrtc::{
     },
 };
 
-use crate::{
-    LanError,
-    address::{is_supported_address, is_supported_internet_address},
-    privacy::{NetworkPolicyGuard, NetworkUse},
-    transport::WebRtcTransport,
+use kryptopass_net::{
+    NetworkPolicyGuard, NetworkUse, is_supported_address, is_supported_internet_address,
 };
+
+use crate::{LanError, transport::WebRtcTransport};
 
 const SERVICE_TYPE: &str = "_kryptopass._tcp.local.";
 const DATA_CHANNEL_LABEL: &str = "kryptopass-v1";

@@ -21,9 +21,8 @@ use kryptopass_devices::{
     SyntheticTransferError, SyntheticTransferProgress,
 };
 use kryptopass_identity::{DeviceId, PublicIdentity};
-use kryptopass_lan::{
-    NetworkPolicyError, NetworkPolicyGuard, NetworkUse, ResumeAttempt, ResumeListener,
-};
+use kryptopass_lan::{ResumeAttempt, ResumeListener};
+use kryptopass_net::{NetworkPolicyError, NetworkPolicyGuard, NetworkUse};
 use tokio::{
     runtime::Builder,
     sync::{broadcast, mpsc, oneshot, watch},
@@ -849,11 +848,11 @@ impl OwnerRuntime {
             }
             return;
         }
-        let assigned = kryptopass_lan::local_addresses().unwrap_or_default();
-        let Some(bind_address) = kryptopass_lan::select_local_bind_address(
+        let assigned = kryptopass_net::local_addresses().unwrap_or_default();
+        let Some(bind_address) = kryptopass_net::select_local_bind_address(
             settings.lan_bind_ip,
             &assigned,
-            kryptopass_lan::os_selected_local_address(),
+            kryptopass_net::os_selected_local_address(),
         ) else {
             tracing::warn!(
                 reason = "no_lan_address",

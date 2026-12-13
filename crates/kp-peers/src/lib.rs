@@ -32,9 +32,9 @@ use kryptopass_identity::{
     TrustStoreError,
 };
 use kryptopass_lan::{
-    InternetIceConfig, InternetIceTransportPolicy, LanHost, NetworkPolicyError, NetworkPolicyGuard,
-    NetworkUse, RelayHost, RelayRoute, WebRtcTransport,
+    InternetIceConfig, InternetIceTransportPolicy, LanHost, RelayHost, RelayRoute, WebRtcTransport,
 };
+use kryptopass_net::{NetworkPolicyError, NetworkPolicyGuard, NetworkUse};
 use kryptopass_pairing::{
     LocalApproval, LocalDecision, PairingConfig, PairingEngine, PairingError, PairingInvitation,
     PairingOutcome, PairingRole, SasDisplay,
@@ -106,7 +106,7 @@ impl PeerNetwork {
 
 /// Local addresses available for the explicitly enabled LAN listener.
 pub fn lan_addresses() -> Result<Vec<IpAddr>, PeerError> {
-    kryptopass_lan::local_addresses().map_err(|_| PeerError::Link)
+    kryptopass_net::local_addresses().map_err(|_| PeerError::Link)
 }
 
 enum LocalListener {

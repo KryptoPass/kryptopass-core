@@ -21,6 +21,7 @@ kryptopass_devices = { package = "kp-devices", path = "../kp-devices" }
 kryptopass_sync = { package = "kp-sync", path = "../kp-sync" }
 kryptopass_store = { package = "kp-store", path = "../kp-store" }
 kryptopass_lan = { package = "kp-lan", path = "../kp-lan" }
+kryptopass_net = { package = "kp-net", path = "../kp-net" }
 kryptopass_pairing = { package = "kp-pairing", path = "../kp-pairing" }
 kryptopass_protocol = { package = "kp-protocol", path = "../kp-protocol" }
 kryptopass_transport = { package = "kp-transport", path = "../kp-transport", features = ["loopback-dev"] }

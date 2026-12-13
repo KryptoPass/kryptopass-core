@@ -7,7 +7,8 @@ use std::{
 };
 
 use kryptopass_devices::ConnectionState;
-use kryptopass_lan::{NetworkUse, RelayHost, RelayRoute};
+use kryptopass_lan::{RelayHost, RelayRoute};
+use kryptopass_net::NetworkUse;
 use tokio::sync::watch;
 
 use super::{AcceptPolicy, OwnerCommand, OwnerRuntime, clear_negotiating, record_failure};

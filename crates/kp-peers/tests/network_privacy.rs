@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use kryptopass_lan::{NetworkPrivacyPolicy, VpnMode};
+use kryptopass_net::{NetworkPrivacyPolicy, VpnMode};
 use kryptopass_peers::{
     NetworkPrivacySettings, load_network_privacy_settings, save_network_privacy_settings,
 };
