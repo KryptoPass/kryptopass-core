@@ -26,7 +26,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use kryptopass_identity::{
     DeviceId, DeviceIdentity, PublicIdentity, SecureKeyStore, SystemSecretKeyStore, TrustStore,
     TrustStoreError,
@@ -864,25 +863,17 @@ impl PeerHost {
             None
         };
         let bootstrap = match &listener {
-            LocalListener::Emulator(_) => {
-                let data = if let Some(invite) = invitation.as_ref() {
-                    let qr = invite
-                        .to_qr_bytes()
-                        .map_err(|_| PeerError::Authentication)?;
-                    URL_SAFE_NO_PAD.encode(qr.as_bytes())
-                } else {
-                    self.identity.device_id().to_string()
-                };
-                format!(
-                    "{}:{port}:{}:{data}",
-                    if invitation.is_some() {
-                        "kpdev1"
-                    } else {
-                        "kpdevr1"
-                    },
-                    hex(&session_id),
-                )
-            }
+            // The emulator reaches this computer's loopback; the phone side
+            // reads a loopback endpoint as its emulator carrier.
+            LocalListener::Emulator(_) => self.pairing_offer(
+                session_id,
+                invitation.as_ref(),
+                &[std::net::SocketAddr::new(
+                    IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                    port,
+                )],
+                None,
+            )?,
             LocalListener::Lan(lan) => {
                 self.pairing_offer(session_id, invitation.as_ref(), &lan.endpoints(), None)?
             }
