@@ -475,37 +475,57 @@ impl GnuPgOpenPgp {
         Ok(fingerprints)
     }
 
-    /// Asks gpg-agent to forget the cached passphrase of every subkey of `fingerprint`.
+    /// Asks gpg-agent to forget the cached passphrase of every subkey of `fingerprint`,
+    /// then checks with `KEYINFO` that none of them is still cached.
     ///
     /// The cache is keyed by keygrip, so this affects every application that uses the key.
+    /// Talks to the agent socket directly: `gpg-connect-agent` exits 0 even when the agent
+    /// answers `ERR`, which hid failures.
     pub fn forget_cached_passphrase(&self, fingerprint: &KeyFingerprint) -> Result<()> {
+        use kryptopass_openpgp::{AgentCachePort, GpgAgentCache, KeyLockState, Keygrip};
+
         let mut context = open_context()?;
         let key = context
             .get_secret_key(fingerprint.as_str())
             .map_err(|_| anyhow::anyhow!("the primary secret key is not in the keyring"))?;
-        let keygrips: Vec<String> = key
+        let keygrips: Vec<Keygrip> = key
             .subkeys()
-            .filter_map(|subkey| subkey.keygrip().ok().map(str::to_owned))
-            .filter(|keygrip| {
-                keygrip.len() == 40 && keygrip.bytes().all(|byte| byte.is_ascii_hexdigit())
+            .filter_map(|subkey| {
+                subkey
+                    .keygrip()
+                    .ok()
+                    .and_then(|grip| Keygrip::parse(grip).ok())
             })
             .collect();
         if keygrips.is_empty() {
             bail!("the primary key has no keygrip to forget");
         }
-        let mut command = std::process::Command::new("gpg-connect-agent");
+        let agent = GpgAgentCache::from_env()
+            .map_err(|error| anyhow::anyhow!("could not reach gpg-agent: {error}"))?;
+        let mut rejected = 0usize;
         for keygrip in &keygrips {
-            command.arg(format!("CLEAR_PASSPHRASE --mode=normal {keygrip}"));
+            if let Err(error) = agent.clear_key(keygrip) {
+                rejected += 1;
+                tracing::warn!(%error, keygrip = %&keygrip.as_str()[..8], "gpg-agent did not clear a keygrip");
+            }
         }
-        let status = command
-            .arg("/bye")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map_err(|_| anyhow::anyhow!("could not reach gpg-agent"))?;
-        if !status.success() {
-            bail!("gpg-agent did not accept the request to forget the passphrase");
+        let still_cached = agent
+            .query_keys()
+            .map_err(|error| anyhow::anyhow!("could not check gpg-agent's cache: {error}"))?
+            .into_iter()
+            .filter(|status| {
+                status.state == KeyLockState::Unlocked && keygrips.contains(&status.keygrip)
+            })
+            .count();
+        tracing::info!(
+            key = %&fingerprint.as_str()[fingerprint.as_str().len() - 16..],
+            keygrips = keygrips.len(),
+            rejected,
+            still_cached,
+            "gpg-agent cache: forget passphrase"
+        );
+        if still_cached > 0 {
+            bail!("gpg-agent still caches the passphrase of {still_cached} subkey(s)");
         }
         Ok(())
     }
