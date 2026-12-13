@@ -195,6 +195,50 @@ pub enum MessagePayload {
     ApprovalCancel(proto::ApprovalCancel),
 }
 
+
+impl MessagePayload {
+    /// The payload's protobuf encoding, as it travels inside the envelope.
+    ///
+    /// For bindings that hand payloads to code with its own generated
+    /// messages (the mobile apps); the bytes were already validated on decode.
+    #[must_use]
+    pub fn encode_to_vec(&self) -> Vec<u8> {
+        match self {
+            Self::PairingInvite(message) => message.encode_to_vec(),
+            Self::PairingHello(message) => message.encode_to_vec(),
+            Self::NoiseHandshake(message) => message.encode_to_vec(),
+            Self::PairingIdentity(message) => message.encode_to_vec(),
+            Self::PairingConfirmation(message) => message.encode_to_vec(),
+            Self::PairingComplete(message) => message.encode_to_vec(),
+            Self::PairingAbort(message) => message.encode_to_vec(),
+            Self::SyncHello(message) => message.encode_to_vec(),
+            Self::SyncManifest(message) => message.encode_to_vec(),
+            Self::SyncRequest(message) => message.encode_to_vec(),
+            Self::SyncChunk(message) => message.encode_to_vec(),
+            Self::SyncCommit(message) => message.encode_to_vec(),
+            Self::SyncAck(message) => message.encode_to_vec(),
+            Self::KeyTransferOffer(message) => message.encode_to_vec(),
+            Self::KeyTransferChunk(message) => message.encode_to_vec(),
+            Self::KeyTransferComplete(message) => message.encode_to_vec(),
+            Self::KeyTransferAbort(message) => message.encode_to_vec(),
+            Self::SyntheticKeyOffer(message) => message.encode_to_vec(),
+            Self::SyntheticKeyDecision(message) => message.encode_to_vec(),
+            Self::SyntheticKeyChunk(message) => message.encode_to_vec(),
+            Self::SyntheticKeyComplete(message) => message.encode_to_vec(),
+            Self::SyntheticKeyReceipt(message) => message.encode_to_vec(),
+            Self::SyntheticKeyAbort(message) => message.encode_to_vec(),
+            Self::SessionHello(message) => message.encode_to_vec(),
+            Self::SessionPing(message) => message.encode_to_vec(),
+            Self::VaultKeys(message) => message.encode_to_vec(),
+            Self::SessionPong(message) => message.encode_to_vec(),
+            Self::SessionClose(message) => message.encode_to_vec(),
+            Self::ApprovalRequest(message) => message.encode_to_vec(),
+            Self::ApprovalResponse(message) => message.encode_to_vec(),
+            Self::ApprovalCancel(message) => message.encode_to_vec(),
+        }
+    }
+}
+
 impl fmt::Debug for MessagePayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
@@ -299,6 +343,20 @@ impl SessionCodec {
         message_type: proto::MessageType,
         payload: &M,
     ) -> Result<Vec<u8>, ProtocolError> {
+        if payload.encoded_len() > MAX_PAYLOAD_SIZE {
+            return Err(ProtocolError::PayloadTooLarge);
+        }
+        self.encode_bytes(message_type, payload.encode_to_vec())
+    }
+
+    /// Like [`Self::encode`], for a payload already in its protobuf encoding
+    /// (from bindings whose callers generate their own messages). The bytes
+    /// get the same checks: size, preflight and a full typed decode.
+    pub fn encode_bytes(
+        &mut self,
+        message_type: proto::MessageType,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>, ProtocolError> {
         self.validate_session_id()?;
         let message_id = self.next_send_id.ok_or(ProtocolError::SequenceExhausted)?;
         let type_value = message_type as i32;
@@ -308,10 +366,9 @@ impl SessionCodec {
         if message_type == proto::MessageType::PairingInvite {
             return Err(ProtocolError::OutOfBandMessage);
         }
-        if payload.encoded_len() > MAX_PAYLOAD_SIZE {
+        if payload.len() > MAX_PAYLOAD_SIZE {
             return Err(ProtocolError::PayloadTooLarge);
         }
-        let payload = payload.encode_to_vec();
         preflight_payload(type_value, &payload)?;
         let _ = decode_payload(type_value, &payload)?;
         let envelope = proto::Envelope {

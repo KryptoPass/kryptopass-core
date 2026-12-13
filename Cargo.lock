@@ -1969,12 +1969,20 @@ dependencies = [
 name = "kp-ffi"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "kp-identity",
+ "kp-memsec",
+ "kp-pairing",
+ "kp-protocol",
+ "kp-transport",
  "paranoid-android",
+ "prost",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "uniffi",
+ "zeroize",
 ]
 
 [[package]]

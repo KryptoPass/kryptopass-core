@@ -24,10 +24,20 @@ required-features = ["bindgen-cli"]
 bindgen-cli = ["uniffi/cli"]
 
 [dependencies]
+async-trait = "0.1"
+kryptopass_identity = { package = "kp-identity", path = "../kp-identity" }
+kryptopass_pairing = { package = "kp-pairing", path = "../kp-pairing" }
+kryptopass_protocol = { package = "kp-protocol", path = "../kp-protocol" }
+kryptopass_secure_memory = { package = "kp-memsec", path = "../kp-memsec" }
+kryptopass_transport = { package = "kp-transport", path = "../kp-transport" }
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time"] }
+zeroize = "1"
 tracing = "0.1"
 uniffi = { version = "0.33", features = ["tokio"] }
+
+[dev-dependencies]
+prost = "0.14.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
 paranoid-android = "0.2"

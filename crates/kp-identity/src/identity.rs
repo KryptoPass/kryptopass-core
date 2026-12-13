@@ -32,7 +32,10 @@ impl DeviceId {
         &self.0
     }
 
-    pub(crate) fn from_signing_key(signing_public_key: &[u8; 32]) -> Self {
+    /// The identifier of the device whose Ed25519 signing public key this is:
+    /// domain-separated SHA-256 of the key. It does not validate the key.
+    #[must_use]
+    pub fn from_signing_key(signing_public_key: &[u8; 32]) -> Self {
         let mut hash = Sha256::new();
         hash.update(DEVICE_ID_DOMAIN);
         hash.update(signing_public_key);

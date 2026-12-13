@@ -13,8 +13,10 @@
 //! operation, never as a partial success.
 
 mod logging;
+mod pairing;
 
 pub use logging::init_logging;
+pub use pairing::*;
 
 uniffi::setup_scaffolding!();
 

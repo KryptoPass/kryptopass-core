@@ -1163,6 +1163,27 @@ impl<T: PeerTransport> EstablishedSession<T> {
         message_type: proto::MessageType,
         payload: &M,
     ) -> Result<(), PairingError> {
+        self.send_encoded(message_type, |codec| codec.encode(message_type, payload))
+            .await
+    }
+
+    /// Like [`Self::send_message`], for a payload already in its protobuf
+    /// encoding (the mobile bindings). The codec checks it exactly as it
+    /// checks a typed message, including a full typed decode.
+    pub async fn send_payload_bytes(
+        &mut self,
+        message_type: proto::MessageType,
+        payload: Vec<u8>,
+    ) -> Result<(), PairingError> {
+        self.send_encoded(message_type, |codec| codec.encode_bytes(message_type, payload))
+            .await
+    }
+
+    async fn send_encoded(
+        &mut self,
+        message_type: proto::MessageType,
+        encode: impl FnOnce(&mut SessionCodec) -> Result<Vec<u8>, ProtocolError>,
+    ) -> Result<(), PairingError> {
         if self.closed || self.failed {
             let _ = self.close().await;
             return Err(PairingError::SessionClosed);
@@ -1171,7 +1192,7 @@ impl<T: PeerTransport> EstablishedSession<T> {
         let mut operation = SessionOperationGuard::new(&mut self.failed);
         let result = async {
             let channel = channel_for_type(message_type as i32)?;
-            let mut plaintext = Zeroizing::new(self.codec.encode(message_type, payload)?);
+            let mut plaintext = Zeroizing::new(encode(&mut self.codec)?);
             if plaintext.len() > MAX_NOISE_PLAINTEXT_SIZE {
                 plaintext.zeroize();
                 return Err(PairingError::NoiseMessageTooLarge);
