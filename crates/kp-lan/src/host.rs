@@ -831,23 +831,13 @@ where
         "set_local_answer",
     )?;
 
-    let gather_reason = match gathering_plan {
-        GatheringPlan::Relay => {
-            wait_for_turn_gathering(&mut gathering_rx, &mut relay_candidate_rx).await
-        }
-        GatheringPlan::ServerReflexive => {
-            wait_for_stun_gathering(&mut gathering_rx, &mut srflx_candidate_rx).await
-        }
-        GatheringPlan::HostOnly => {
-            if !*gathering_rx.borrow() {
-                gathering_rx.changed().await.map_err(|_| LanError::WebRtc)?;
-            }
-            if !*gathering_rx.borrow() {
-                return Err(LanError::WebRtc);
-            }
-            GatheringStopReason::Complete
-        }
-    };
+    let gather_reason = wait_for_gathering(
+        gathering_plan,
+        &mut gathering_rx,
+        &mut relay_candidate_rx,
+        &mut srflx_candidate_rx,
+    )
+    .await?;
 
     let local_description = pc.local_description().await.ok_or(LanError::WebRtc)?;
     let local_candidates = CandidateTypeCounts::from_sdp(&local_description.sdp);
@@ -903,6 +893,187 @@ where
         "WebRTC DataChannel opened"
     );
     Ok(WebRtcTransport::new(pc_guard.disarm(), data_channel))
+}
+
+/// The offering side, for a device that joins another's relay room: creates
+/// the one reliable DataChannel, sends the gathered offer, and applies the
+/// strict answer. Same candidate rules as [`negotiate_offer_answer`]; the
+/// answering side may not open channels of its own.
+pub(crate) async fn negotiate_offer<S>(
+    websocket: &mut tokio_tungstenite::WebSocketStream<S>,
+    udp_addresses: Vec<SocketAddr>,
+    ice_servers: Vec<RTCIceServer>,
+    policy: CandidatePolicy,
+    ice_policy: RTCIceTransportPolicy,
+) -> Result<WebRtcTransport, LanError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let started = Instant::now();
+    let gathering_plan = GatheringPlan::for_servers(&ice_servers);
+    let (data_channel_tx, _unused_channels) = mpsc::channel(1);
+    let (gathering_tx, mut gathering_rx) = watch::channel(false);
+    let (relay_candidate_tx, mut relay_candidate_rx) = watch::channel(false);
+    let (srflx_candidate_tx, mut srflx_candidate_rx) = watch::channel(false);
+    let handler = Arc::new(LanPeerConnectionHandler {
+        data_channel_tx,
+        gathering_tx,
+        relay_candidate_tx,
+        srflx_candidate_tx,
+        candidate_policy: policy,
+        // This side opens the only channel; any channel the peer opens is
+        // treated as a second one and closes the connection.
+        received_channels: AtomicUsize::new(1),
+        peer_connection: Mutex::new(None),
+    });
+    let configuration = RTCConfigurationBuilder::default()
+        .with_ice_servers(ice_servers)
+        .with_ice_transport_policy(ice_policy)
+        .build();
+    let pc = at_stage(
+        PeerConnectionBuilder::<SocketAddr>::new()
+            .with_configuration(configuration)
+            .with_udp_addrs(udp_addresses)
+            .with_data_channel_send_buffer_limit(DATA_CHANNEL_SEND_BUFFER_LIMIT)
+            .with_dedicated_reactor_pool_size(1)
+            .with_handler(handler.clone())
+            .build()
+            .await
+            .map_err(|_| LanError::WebRtc),
+        "peer_connection",
+    )?;
+    let pc: Arc<dyn PeerConnection> = Arc::new(pc);
+    *handler
+        .peer_connection
+        .lock()
+        .map_err(|_| LanError::WebRtc)? = Some(Arc::downgrade(&pc));
+    let pc_guard = PeerConnectionGuard::new(Arc::clone(&pc));
+
+    let data_channel = at_stage(
+        pc.create_data_channel(
+            DATA_CHANNEL_LABEL,
+            Some(webrtc::data_channel::RTCDataChannelInit::default()),
+        )
+        .await
+        .map_err(|_| LanError::WebRtc),
+        "create_data_channel",
+    )?;
+    let offer = at_stage(
+        pc.create_offer(None).await.map_err(|_| LanError::WebRtc),
+        "create_offer",
+    )?;
+    at_stage(
+        pc.set_local_description(offer)
+            .await
+            .map_err(|_| LanError::WebRtc),
+        "set_local_offer",
+    )?;
+    let gather_reason = wait_for_gathering(
+        gathering_plan,
+        &mut gathering_rx,
+        &mut relay_candidate_rx,
+        &mut srflx_candidate_rx,
+    )
+    .await?;
+    let local_description = pc.local_description().await.ok_or(LanError::WebRtc)?;
+    let local_candidates = CandidateTypeCounts::from_sdp(&local_description.sdp);
+    tracing::info!(
+        role = "offer",
+        reason = gather_reason.as_str(),
+        elapsed_ms = elapsed_ms(started),
+        host = local_candidates.host,
+        srflx = local_candidates.srflx,
+        prflx = local_candidates.prflx,
+        relay = local_candidates.relay,
+        "ICE gathering snapshot selected"
+    );
+    if ice_policy == RTCIceTransportPolicy::Relay {
+        if local_candidates.relay == 0 {
+            return at_stage(Err(LanError::WebRtc), "relay_candidate_missing");
+        }
+        if local_candidates.relay != local_candidates.total() {
+            return at_stage(Err(LanError::WebRtc), "relay_candidate_policy");
+        }
+    }
+    // Same local shaping as an answer: relay-only filtering and no RTCP
+    // component, then the strict validator.
+    let offer_sdp = at_stage(
+        data_channel_answer_sdp(&local_description.sdp, policy),
+        "offer_sdp",
+    )?;
+    let offer_json = serde_json::to_string(&SignalingAnswer {
+        version: 1,
+        kind: SignalType::Offer,
+        sdp: &offer_sdp,
+    })
+    .map_err(|_| LanError::Signaling)?;
+    if offer_json.len() > MAX_SIGNALING_MESSAGE {
+        return Err(LanError::InvalidSignaling);
+    }
+    at_stage(
+        websocket
+            .send(Message::Text(offer_json.into()))
+            .await
+            .map_err(|_| LanError::Signaling),
+        "send_offer",
+    )?;
+    tracing::info!(elapsed_ms = elapsed_ms(started), "WebRTC offer sent");
+
+    let answer = at_stage(
+        receive_signal(websocket, SignalType::Answer).await,
+        "receive_answer",
+    )?;
+    at_stage(
+        validate_sdp(&answer.sdp, remote_offer_policy(policy)),
+        "answer_sdp",
+    )?;
+    let answer_candidates = CandidateTypeCounts::from_sdp(&answer.sdp);
+    tracing::info!(
+        host = answer_candidates.host,
+        srflx = answer_candidates.srflx,
+        prflx = answer_candidates.prflx,
+        relay = answer_candidates.relay,
+        "WebRTC answer accepted"
+    );
+    let remote_description =
+        RTCSessionDescription::answer(answer.sdp).map_err(|_| LanError::InvalidSignaling)?;
+    at_stage(
+        pc.set_remote_description(remote_description)
+            .await
+            .map_err(|_| LanError::WebRtc),
+        "set_remote_answer",
+    )?;
+    at_stage(wait_for_open(&data_channel).await, "data_channel_open")?;
+    tracing::info!(
+        role = "offer",
+        elapsed_ms = elapsed_ms(started),
+        "WebRTC DataChannel opened"
+    );
+    Ok(WebRtcTransport::new(pc_guard.disarm(), data_channel))
+}
+
+/// Waits until the gathered candidates are good enough for the server plan.
+async fn wait_for_gathering(
+    plan: GatheringPlan,
+    gathering_rx: &mut watch::Receiver<bool>,
+    relay_candidate_rx: &mut watch::Receiver<bool>,
+    srflx_candidate_rx: &mut watch::Receiver<bool>,
+) -> Result<GatheringStopReason, LanError> {
+    Ok(match plan {
+        GatheringPlan::Relay => wait_for_turn_gathering(gathering_rx, relay_candidate_rx).await,
+        GatheringPlan::ServerReflexive => {
+            wait_for_stun_gathering(gathering_rx, srflx_candidate_rx).await
+        }
+        GatheringPlan::HostOnly => {
+            if !*gathering_rx.borrow() {
+                gathering_rx.changed().await.map_err(|_| LanError::WebRtc)?;
+            }
+            if !*gathering_rx.borrow() {
+                return Err(LanError::WebRtc);
+            }
+            GatheringStopReason::Complete
+        }
+    })
 }
 
 /// Apply only the local relay-only candidate policy to outgoing SDP. A local
@@ -1076,6 +1247,17 @@ async fn receive_offer<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    receive_signal(websocket, SignalType::Offer).await
+}
+
+/// Waits for one strict `{"v":1,"type":<expected>,"sdp":...}` message.
+async fn receive_signal<S>(
+    websocket: &mut tokio_tungstenite::WebSocketStream<S>,
+    expected: SignalType,
+) -> Result<SignalingMessage, LanError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     loop {
         let message = websocket
             .next()
@@ -1089,7 +1271,7 @@ where
                 }
                 let message: SignalingMessage =
                     serde_json::from_str(text.as_str()).map_err(|_| LanError::InvalidSignaling)?;
-                if message.version != 1 || message.kind != SignalType::Offer {
+                if message.version != 1 || message.kind != expected {
                     return Err(LanError::InvalidSignaling);
                 }
                 return Ok(message);

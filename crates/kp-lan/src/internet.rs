@@ -18,7 +18,7 @@ use kryptopass_net::{
 
 use crate::{
     LanError,
-    host::{CandidatePolicy, negotiate_offer_answer},
+    host::{CandidatePolicy, negotiate_offer, negotiate_offer_answer},
     turn::fetch_credentials,
 };
 
@@ -518,6 +518,10 @@ impl RelayRoute {
     fn host_url(&self) -> String {
         format!("{}/kp/relay/v1/{}/host", self.relay_origin, self.room_hex())
     }
+
+    fn join_url(&self) -> String {
+        format!("{}/kp/relay/v1/{}/join", self.relay_origin, self.room_hex())
+    }
 }
 
 /// An outbound relay host ready to accept one signaling attempt.
@@ -553,52 +557,14 @@ impl RelayHost {
     /// Open signaling only after the local policy permits Internet use.
     pub async fn connect_with_privacy(
         route: RelayRoute,
-        mut config: InternetIceConfig,
+        config: InternetIceConfig,
         ice_policy: InternetIceTransportPolicy,
         privacy_guard: NetworkPolicyGuard,
     ) -> Result<Self, LanError> {
-        privacy_guard
-            .preflight(NetworkUse::Internet)
-            .map_err(|_| LanError::NetworkPolicy)?;
-        let ice_policy = if privacy_guard.relay_only() {
-            config.retain_turn_only();
-            InternetIceTransportPolicy::Relay
-        } else {
-            ice_policy
-        };
-        if ice_policy == InternetIceTransportPolicy::Relay && !config.has_supported_udp_turn() {
-            return Err(LanError::InvalidIceConfig);
-        }
-        let ice_servers = config.validate_and_convert()?;
-        let url = route.host_url();
-        privacy_guard
-            .ensure_current()
-            .map_err(|_| LanError::NetworkPolicy)?;
-        let operation = timeout(
-            RELAY_CONNECT_TIMEOUT,
-            connect_async_with_config(url.as_str(), Some(websocket_config()), false),
-        );
-        let connected = tokio::select! {
-            result = operation => result.map_err(|_| LanError::Timeout)?
-                .map_err(|_| LanError::Signaling)?,
-            _ = privacy_guard.wait_for_change(Duration::from_millis(250)) => {
-                return Err(LanError::NetworkPolicy);
-            }
-        };
-        // The preflight checked the default route; this checks the socket the
-        // system actually used, before any signaling message is exchanged.
-        let local_address = connected
-            .0
-            .get_ref()
-            .get_ref()
-            .local_addr()
-            .map_err(|_| LanError::Signaling)?
-            .ip();
-        privacy_guard
-            .ensure_internet_source(local_address)
-            .map_err(|_| LanError::NetworkPolicy)?;
+        let (websocket, ice_servers, ice_policy) =
+            open_relay_socket(route.host_url(), config, ice_policy, &privacy_guard).await?;
         Ok(Self {
-            websocket: connected.0,
+            websocket,
             ice_servers,
             ice_policy,
             privacy_guard,
@@ -654,35 +620,14 @@ impl RelayHost {
             let payload = serde_json::to_string(&resume).map_err(|_| LanError::Signaling)?;
             send_text(&mut self.websocket, payload).await?;
 
-            let route_address = self
-                .websocket
-                .get_ref()
-                .get_ref()
-                .local_addr()
-                .map_err(|_| LanError::Signaling)?
-                .ip();
-            let allow_loopback = route_address.is_loopback();
-            if !is_supported_internet_address(route_address) && !allow_loopback {
-                return Err(LanError::InvalidAddress);
-            }
-            let bind_addresses = internet_udp_bind_addresses(route_address)?;
-            self.privacy_guard
-                .ensure_current()
-                .map_err(|_| LanError::NetworkPolicy)?;
-            let policy = if self.ice_policy == InternetIceTransportPolicy::Relay {
-                CandidatePolicy::InternetRelayOnly { allow_loopback }
-            } else {
-                CandidatePolicy::Internet { allow_loopback }
-            };
+            let (bind_addresses, policy, rtc_policy) =
+                webrtc_plan(&self.websocket, self.ice_policy, &self.privacy_guard)?;
             let negotiation = negotiate_offer_answer(
                 &mut self.websocket,
                 bind_addresses,
                 self.ice_servers,
                 policy,
-                match self.ice_policy {
-                    InternetIceTransportPolicy::All => RTCIceTransportPolicy::All,
-                    InternetIceTransportPolicy::Relay => RTCIceTransportPolicy::Relay,
-                },
+                rtc_policy,
             );
             let transport = tokio::select! {
                 result = negotiation => result?,
@@ -711,6 +656,203 @@ impl RelayHost {
     }
 }
 
+/// A device joining another device's relay room to reach it: the offering
+/// side of [`RelayHost`]. The relay is untrusted; the transport it yields
+/// must still pass Noise against the expected identity.
+pub struct RelayGuest {
+    websocket: RelaySocket,
+    ice_servers: Vec<RTCIceServer>,
+    ice_policy: InternetIceTransportPolicy,
+    privacy_guard: NetworkPolicyGuard,
+}
+
+/// The transport a [`RelayGuest`] negotiated and the session id the room's
+/// host gave this attempt.
+pub struct RelayDial {
+    pub session_id: [u8; 16],
+    pub transport: crate::WebRtcTransport,
+}
+
+impl RelayGuest {
+    /// Opens the room's `join` endpoint only after the local policy permits
+    /// Internet use, with the same ICE and VPN rules as [`RelayHost`].
+    pub async fn connect_with_privacy(
+        route: RelayRoute,
+        config: InternetIceConfig,
+        ice_policy: InternetIceTransportPolicy,
+        privacy_guard: NetworkPolicyGuard,
+    ) -> Result<Self, LanError> {
+        let (websocket, ice_servers, ice_policy) =
+            open_relay_socket(route.join_url(), config, ice_policy, &privacy_guard).await?;
+        tracing::info!(relay = route.relay_origin(), "relay join socket open");
+        Ok(Self {
+            websocket,
+            ice_servers,
+            ice_policy,
+            privacy_guard,
+        })
+    }
+
+    /// Waits for the room's host, asks for a session as `local_device_id`, and
+    /// negotiates one reliable DataChannel as the WebRTC offerer.
+    pub async fn dial(mut self, local_device_id: [u8; 32]) -> Result<RelayDial, LanError> {
+        if local_device_id.iter().all(|byte| *byte == 0) {
+            return Err(LanError::InvalidSignaling);
+        }
+        self.privacy_guard
+            .ensure_current()
+            .map_err(|_| LanError::NetworkPolicy)?;
+        let transport_guard = self.privacy_guard.clone();
+        tokio::select! {
+            result = timeout(RELAY_READY_TIMEOUT, receive_ready(&mut self.websocket)) => {
+                result.map_err(|_| LanError::Timeout)??;
+            }
+            _ = self.privacy_guard.wait_for_change(Duration::from_millis(250)) => {
+                return Err(LanError::NetworkPolicy);
+            }
+        }
+        tracing::info!(stage = "ready", "relay host present");
+        let dial = timeout(SIGNALING_TIMEOUT, async move {
+            let device = lower_hex(&local_device_id);
+            let request = serde_json::to_string(&RequestNotice {
+                v: 1,
+                kind: "request",
+                device: &device,
+            })
+            .map_err(|_| LanError::Signaling)?;
+            send_text(&mut self.websocket, request).await?;
+            let session_id = receive_resume(&mut self.websocket).await?;
+            tracing::info!(stage = "resume", "relay host accepted the request");
+            let (bind_addresses, policy, rtc_policy) =
+                webrtc_plan(&self.websocket, self.ice_policy, &self.privacy_guard)?;
+            let negotiation = negotiate_offer(
+                &mut self.websocket,
+                bind_addresses,
+                self.ice_servers,
+                policy,
+                rtc_policy,
+            );
+            let transport = tokio::select! {
+                result = negotiation => result?,
+                _ = self.privacy_guard.wait_for_change(Duration::from_millis(250)) => {
+                    return Err(LanError::NetworkPolicy);
+                }
+            };
+            let close = self.websocket.close(Some(CloseFrame {
+                code: CloseCode::Normal,
+                reason: "".into(),
+            }));
+            let _ = timeout(Duration::from_millis(250), close).await;
+            Ok(RelayDial {
+                session_id,
+                transport,
+            })
+        })
+        .await
+        .map_err(|_| LanError::Timeout)?;
+        let mut dial = dial.inspect_err(|error| {
+            tracing::warn!(error = %error, "relay dial failed");
+        })?;
+        dial.transport
+            .enforce_network_policy(transport_guard)
+            .map_err(|_| LanError::NetworkPolicy)?;
+        Ok(dial)
+    }
+}
+
+/// UDP bind addresses and candidate rules for a relay session, from the
+/// address of the signaling socket the system chose.
+fn webrtc_plan(
+    websocket: &RelaySocket,
+    ice_policy: InternetIceTransportPolicy,
+    privacy_guard: &NetworkPolicyGuard,
+) -> Result<
+    (
+        Vec<std::net::SocketAddr>,
+        CandidatePolicy,
+        RTCIceTransportPolicy,
+    ),
+    LanError,
+> {
+    let route_address = websocket
+        .get_ref()
+        .get_ref()
+        .local_addr()
+        .map_err(|_| LanError::Signaling)?
+        .ip();
+    let allow_loopback = route_address.is_loopback();
+    if !is_supported_internet_address(route_address) && !allow_loopback {
+        return Err(LanError::InvalidAddress);
+    }
+    let bind_addresses = internet_udp_bind_addresses(route_address)?;
+    privacy_guard
+        .ensure_current()
+        .map_err(|_| LanError::NetworkPolicy)?;
+    let policy = if ice_policy == InternetIceTransportPolicy::Relay {
+        CandidatePolicy::InternetRelayOnly { allow_loopback }
+    } else {
+        CandidatePolicy::Internet { allow_loopback }
+    };
+    let rtc_policy = match ice_policy {
+        InternetIceTransportPolicy::All => RTCIceTransportPolicy::All,
+        InternetIceTransportPolicy::Relay => RTCIceTransportPolicy::Relay,
+    };
+    Ok((bind_addresses, policy, rtc_policy))
+}
+
+type RelaySocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Checks the policy, shapes the ICE servers, and opens the relay WebSocket
+/// for either role. The socket the system picked is checked against the
+/// policy before any signaling message is exchanged.
+async fn open_relay_socket(
+    url: String,
+    mut config: InternetIceConfig,
+    ice_policy: InternetIceTransportPolicy,
+    privacy_guard: &NetworkPolicyGuard,
+) -> Result<(RelaySocket, Vec<RTCIceServer>, InternetIceTransportPolicy), LanError> {
+    privacy_guard
+        .preflight(NetworkUse::Internet)
+        .map_err(|_| LanError::NetworkPolicy)?;
+    let ice_policy = if privacy_guard.relay_only() {
+        config.retain_turn_only();
+        InternetIceTransportPolicy::Relay
+    } else {
+        ice_policy
+    };
+    if ice_policy == InternetIceTransportPolicy::Relay && !config.has_supported_udp_turn() {
+        return Err(LanError::InvalidIceConfig);
+    }
+    let ice_servers = config.validate_and_convert()?;
+    privacy_guard
+        .ensure_current()
+        .map_err(|_| LanError::NetworkPolicy)?;
+    let operation = timeout(
+        RELAY_CONNECT_TIMEOUT,
+        connect_async_with_config(url.as_str(), Some(websocket_config()), false),
+    );
+    let connected = tokio::select! {
+        result = operation => result.map_err(|_| LanError::Timeout)?
+            .map_err(|_| LanError::Signaling)?,
+        _ = privacy_guard.wait_for_change(Duration::from_millis(250)) => {
+            return Err(LanError::NetworkPolicy);
+        }
+    };
+    // The preflight checked the default route; this checks the socket the
+    // system actually used, before any signaling message is exchanged.
+    let local_address = connected
+        .0
+        .get_ref()
+        .get_ref()
+        .local_addr()
+        .map_err(|_| LanError::Signaling)?
+        .ip();
+    privacy_guard
+        .ensure_internet_source(local_address)
+        .map_err(|_| LanError::NetworkPolicy)?;
+    Ok((connected.0, ice_servers, ice_policy))
+}
+
 fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(8 * 1024)
@@ -735,6 +877,52 @@ struct RequestMessage {
     #[serde(rename = "type")]
     kind: String,
     device: String,
+}
+
+#[derive(Serialize)]
+struct RequestNotice<'a> {
+    v: u8,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    device: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeMessage {
+    v: u8,
+    #[serde(rename = "type")]
+    kind: String,
+    session: String,
+}
+
+/// The host's strict `{"v":1,"type":"resume","session":<32 hex>}` reply.
+async fn receive_resume<S>(websocket: &mut WebSocketStream<S>) -> Result<[u8; 16], LanError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let payload = receive_text(websocket, MAX_CONTROL_MESSAGE).await?;
+    let resume: ResumeMessage =
+        serde_json::from_str(&payload).map_err(|_| LanError::InvalidSignaling)?;
+    if resume.v != 1
+        || resume.kind != "resume"
+        || resume.session.len() != 32
+        || !resume
+            .session
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(LanError::InvalidSignaling);
+    }
+    let mut session_id = [0_u8; 16];
+    for (index, byte) in session_id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&resume.session[index * 2..index * 2 + 2], 16)
+            .map_err(|_| LanError::InvalidSignaling)?;
+    }
+    if session_id.iter().all(|byte| *byte == 0) {
+        return Err(LanError::InvalidSession);
+    }
+    Ok(session_id)
 }
 
 #[derive(Serialize)]

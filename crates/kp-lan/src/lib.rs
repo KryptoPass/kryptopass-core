@@ -22,7 +22,8 @@ mod turn;
 pub use error::LanError;
 pub use host::{LanHost, ReconnectHost, ResumeAttempt, ResumeListener};
 pub use internet::{
-    IceServerConfig, InternetIceConfig, InternetIceTransportPolicy, RelayHost, RelayRoute,
+    IceServerConfig, InternetIceConfig, InternetIceTransportPolicy, RelayDial, RelayGuest,
+    RelayHost, RelayRoute,
 };
 pub use server::{
     DEFAULT_SIGNALING_SERVER, ServerCheck, SignalingServer, TurnCheck, check_signaling_server,
