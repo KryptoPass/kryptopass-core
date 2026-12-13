@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kryptopass_core::vault::{TemplateRegistry, Vault};
 use kryptopass_identity::DeviceIdentity;
-use kryptopass_keyring::{Fingerprint, Keyring, KeyringCipher, Unlock};
+use kryptopass_openpgp::{Fingerprint, Keyring, KeyringCipher, Unlock};
 use kryptopass_store::SqliteStore;
 
 use crate::error::AppError;
@@ -92,7 +92,7 @@ impl VaultSession {
             .into_iter()
             .filter(|settings| settings.forget_on_lock)
             .map(|settings| Fingerprint::parse(settings.fingerprint.as_str()))
-            .map(|key| key.map_err(kryptopass_keyring::Error::from))
+            .map(|key| key.map_err(kryptopass_openpgp::Error::from))
             .collect::<Result<Vec<_>, _>>()?;
         for key in &keys {
             keyring.forget_passphrase(key)?;

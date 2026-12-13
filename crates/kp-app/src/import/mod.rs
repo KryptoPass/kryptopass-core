@@ -14,7 +14,7 @@ use std::path::Path;
 use kryptopass_core::SensitiveBytes;
 use kryptopass_import::importers::proton::{OpenPgpDecryptor, ProtonPassImporter};
 use kryptopass_import::{Detection, ImportError, ImportLimits, ImportedEntries, ImporterRegistry};
-use kryptopass_keyring::{Keyring, Unlock};
+use kryptopass_openpgp::{Keyring, Unlock};
 
 use crate::error::AppError;
 

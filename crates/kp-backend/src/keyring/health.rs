@@ -3,7 +3,7 @@
 //! This only reads observed keyring state and local catalog records. It grants nothing and
 //! proves nothing: a recorded backup date says a file was exported, not that it still exists.
 use super::{catalog::Catalog, publication::Observation};
-use kryptopass_keyring::{KeyInfo, SubkeyInfo, Validity};
+use kryptopass_openpgp::{KeyInfo, SubkeyInfo, Validity};
 use serde_json::{Map, Value, json};
 use std::time::UNIX_EPOCH;
 

@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use kryptopass_app::{AppVault, VaultSession};
 use kryptopass_core::vault::TemplateRegistry;
 use kryptopass_identity::DeviceIdentity;
-use kryptopass_keyring::Keyring;
+use kryptopass_openpgp::Keyring;
 use kryptopass_store::SqliteStore;
 
 use crate::storage::paths;

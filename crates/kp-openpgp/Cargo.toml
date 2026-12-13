@@ -1,15 +1,15 @@
 [package]
-name = "kp-keyring"
+name = "kp-openpgp"
 version.workspace = true
 edition.workspace = true
 # let-chains need 1.88; the rest of the workspace still declares 1.85.
 rust-version = "1.88"
 license.workspace = true
-description = "Typed management of the local OpenPGP keyring for KryptoPass"
+description = "OpenPGP for KryptoPass behind one entry point; GnuPG engine through GPGME"
 publish = false
 
 [lib]
-name = "kryptopass_keyring"
+name = "kryptopass_openpgp"
 
 [dependencies]
 kp-process = { path = "../kp-process" }
@@ -21,6 +21,14 @@ tempfile = "3.27"
 thiserror = "2.0"
 tracing = "0.1"
 url = "2.5"
+
+[[test]]
+name = "flows"
+path = "tests/gpgme/flows.rs"
+
+[[test]]
+name = "hostile_input"
+path = "tests/gpgme/hostile_input.rs"
 
 [features]
 # The vault's encryption port (`KeyringCipher`) on this keyring.

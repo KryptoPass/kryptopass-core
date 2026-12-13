@@ -7,7 +7,7 @@ mod support;
 
 use std::fs;
 
-use kryptopass_keyring::{
+use kryptopass_openpgp::{
     CertificationKind, DeleteScope, Error, Expiry, ExpiryTarget, FileError, SubkeyUsage,
 };
 use support::{GnupgHome, Pinentry, mode, user_id};

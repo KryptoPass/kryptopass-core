@@ -11,7 +11,7 @@ use std::{
     process::Command,
 };
 
-use kryptopass_keyring::{Expiry, Fingerprint, KeyInfo, Keyring, UserId};
+use kryptopass_openpgp::{Expiry, Fingerprint, KeyInfo, Keyring, UserId};
 use tempfile::TempDir;
 
 pub const PASSPHRASE: &str = "correct horse battery staple";

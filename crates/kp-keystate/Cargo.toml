@@ -11,7 +11,7 @@ publish = false
 name = "kryptopass_keystate"
 
 [dependencies]
-kryptopass-keyring = { package = "kp-keyring", path = "../kp-keyring" }
+kryptopass-openpgp = { package = "kp-openpgp", path = "../kp-openpgp" }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 thiserror = "2.0"
 tracing = "0.1"

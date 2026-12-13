@@ -1,6 +1,6 @@
 //! Device-local organization. These records never grant OpenPGP trust or permissions.
 use anyhow::{Context, Result, bail};
-use kryptopass_keyring::{Fingerprint, KeyInfo};
+use kryptopass_openpgp::{Fingerprint, KeyInfo};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -451,7 +451,7 @@ pub fn record_export(fingerprint: &str, action: &str) -> Result<()> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::{Catalog, Identity, assign_keys};
-    use kryptopass_keyring::Fingerprint;
+    use kryptopass_openpgp::Fingerprint;
 
     fn fingerprint(digit: char) -> Fingerprint {
         Fingerprint::parse(&digit.to_string().repeat(40)).unwrap()

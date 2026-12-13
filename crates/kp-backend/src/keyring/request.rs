@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use kryptopass_keyring::{
+use kryptopass_openpgp::{
     CertificationKind, DeleteScope, Expiry, ExpiryTarget, Fingerprint, InvalidInput, Keyserver,
     SubkeyUsage, UserId,
 };

@@ -1,7 +1,7 @@
 //! The application layer: everything the app does with a vault, without UI.
 //!
 //! It joins the pieces below it: the vault use cases (`kp-core`), the SQLite
-//! store (`kp-store`), GnuPG through the keyring (`kp-keyring`), templates
+//! store (`kp-store`), GnuPG through `kp-openpgp`, templates
 //! (`kp-template`), generators (`kp-generator`) and private search
 //! (`kp-search`). A UI only adapts these types to its widgets; it holds no
 //! logic of its own.

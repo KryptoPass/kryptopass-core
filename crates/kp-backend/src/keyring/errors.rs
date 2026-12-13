@@ -1,6 +1,6 @@
 //! Spanish wording for typed keyring failures; the crate itself never words them.
 
-use kryptopass_keyring::{CommandError, Error, FileError, InvalidInput, Step, Unconfirmed};
+use kryptopass_openpgp::{CommandError, Error, FileError, InvalidInput, Step, Unconfirmed};
 
 pub(super) fn describe(error: &Error) -> String {
     let fingerprint =

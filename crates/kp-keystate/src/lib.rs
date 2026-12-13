@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use kryptopass_keyring::{
+use kryptopass_openpgp::{
     AgentCacheError, AgentCachePort, GpgAgentCache, KeyCacheSnapshot, KeyLockState, KeyStatus,
     Keygrip,
 };
@@ -547,7 +547,7 @@ mod tests {
     };
     use std::time::Duration;
 
-    use kryptopass_keyring::{AgentCacheError, AgentCachePort, KeyLockState, KeyStatus, Keygrip};
+    use kryptopass_openpgp::{AgentCacheError, AgentCachePort, KeyLockState, KeyStatus, Keygrip};
     use tokio::time::timeout;
 
     use super::{KeyStateSync, UNLOCKED_POLL};

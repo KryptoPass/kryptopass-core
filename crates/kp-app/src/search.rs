@@ -12,7 +12,7 @@ use kp_template::{Field, SearchMode, Template};
 use kryptopass_core::SecretId;
 use kryptopass_core::vault::{ItemMeta, TemplateRegistry, VaultError};
 use kryptopass_identity::DeviceIdentity;
-use kryptopass_keyring::Keyring;
+use kryptopass_openpgp::Keyring;
 use kryptopass_search::{CatalogRecord, Projection, RecordKey, SearchError, SearchSource};
 
 use crate::session::{AppVault, VaultSession, background_vault};

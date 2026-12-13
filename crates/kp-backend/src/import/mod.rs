@@ -11,7 +11,7 @@ use anyhow::Result;
 use kryptopass_core::RecipientSet;
 use kryptopass_core::vault::{ImportBatch, ImportReceipt, Recipients};
 use kryptopass_import::ImporterRegistry;
-use kryptopass_keyring::Keyring;
+use kryptopass_openpgp::Keyring;
 
 pub fn registry() -> Result<ImporterRegistry> {
     Ok(kryptopass_app::importers(&Keyring::system())?)

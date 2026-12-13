@@ -1,7 +1,7 @@
 //! Explicit public-key publication over HTTPS HKP. Retrieval never imports into the keyring.
 use super::catalog;
 use anyhow::{Context, Result, bail};
-use kryptopass_keyring::{Fingerprint, Keyring};
+use kryptopass_openpgp::{Fingerprint, Keyring};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{io::Read, time::Duration};

@@ -15,7 +15,7 @@ kp-process = { path = "../kp-process" }
 kryptopass-core = { package = "kp-core", path = "../kp-core" }
 kryptopass-app = { package = "kp-app", path = "../kp-app" }
 kryptopass-store = { package = "kp-store", path = "../kp-store" }
-kryptopass-keyring = { package = "kp-keyring", path = "../kp-keyring" }
+kryptopass-openpgp = { package = "kp-openpgp", path = "../kp-openpgp" }
 kryptopass-search = { package = "kp-search", path = "../kp-search" }
 kryptopass-import = { package = "kp-import", path = "../kp-import" }
 kryptopass-secure-memory = { package = "kp-memsec", path = "../kp-memsec" }

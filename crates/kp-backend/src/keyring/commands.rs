@@ -1,6 +1,6 @@
 //! Plain Rust commands for the local OpenPGP keyring.
 
-use kryptopass_keyring::{KeyInfo, Keyring};
+use kryptopass_openpgp::{KeyInfo, Keyring};
 
 pub use super::request::OperationOutcome;
 
@@ -18,7 +18,7 @@ pub fn list_keys() -> Result<Vec<KeyInfo>, String> {
 
 /// Signs a fixed probe message with one specific key so the agent asks for that key's passphrase.
 pub fn probe_agent_for(fingerprint: &str) -> Result<(), String> {
-    let fingerprint = kryptopass_keyring::Fingerprint::parse(fingerprint)
+    let fingerprint = kryptopass_openpgp::Fingerprint::parse(fingerprint)
         .map_err(|_| crate::i18n::tr("The key's fingerprint is not valid."))?;
     Keyring::system()
         .probe_agent_for(&fingerprint)

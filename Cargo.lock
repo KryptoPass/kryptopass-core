@@ -1626,7 +1626,7 @@ dependencies = [
  "kp-generator",
  "kp-identity",
  "kp-import",
- "kp-keyring",
+ "kp-openpgp",
  "kp-search",
  "kp-store",
  "kp-sync",
@@ -1661,8 +1661,8 @@ dependencies = [
  "kp-devices",
  "kp-identity",
  "kp-import",
- "kp-keyring",
  "kp-memsec",
+ "kp-openpgp",
  "kp-peers",
  "kp-process",
  "kp-search",
@@ -1787,26 +1787,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "kp-keyring"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gpgme",
- "kp-core",
- "kp-memsec",
- "kp-process",
- "libc",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "url",
-]
-
-[[package]]
 name = "kp-keystate"
 version = "0.1.0"
 dependencies = [
- "kp-keyring",
+ "kp-openpgp",
  "libc",
  "thiserror 2.0.21",
  "tokio",
@@ -1848,6 +1832,22 @@ dependencies = [
  "serde_json",
  "windows-sys 0.59.0",
  "zeroize",
+]
+
+[[package]]
+name = "kp-openpgp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpgme",
+ "kp-core",
+ "kp-memsec",
+ "kp-process",
+ "libc",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
 ]
 
 [[package]]

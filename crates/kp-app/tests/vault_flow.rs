@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test fixtures")]
 
-#[path = "../../kp-keyring/tests/support/mod.rs"]
+#[path = "../../kp-openpgp/tests/gpgme/support/mod.rs"]
 mod support;
 
 use std::collections::HashMap;
@@ -20,7 +20,7 @@ use kryptopass_core::{
     SensitiveText, Side,
 };
 use kryptopass_identity::{DeviceId, DeviceIdentity};
-use kryptopass_keyring::Fingerprint;
+use kryptopass_openpgp::Fingerprint;
 use kryptopass_store::SqliteStore;
 use kryptopass_sync::{Batch, SyncStore};
 use support::GnupgHome;

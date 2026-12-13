@@ -7,7 +7,7 @@ mod support;
 
 use std::{fs, os::unix::fs::symlink};
 
-use kryptopass_keyring::{Error, FileError, Fingerprint, InvalidInput, Keyserver, UserId};
+use kryptopass_openpgp::{Error, FileError, Fingerprint, InvalidInput, Keyserver, UserId};
 use support::GnupgHome;
 
 #[test]

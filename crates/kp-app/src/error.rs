@@ -18,7 +18,7 @@ pub enum AppError {
     #[error(transparent)]
     Vault(#[from] VaultError),
     #[error("keyring operation failed")]
-    Keyring(#[from] kryptopass_keyring::Error),
+    Keyring(#[from] kryptopass_openpgp::Error),
     #[error(transparent)]
     Generator(#[from] GeneratorError),
     #[error("the template has no such field")]
@@ -46,7 +46,7 @@ impl AppError {
             Self::Store(_) => "store-unavailable",
             Self::Templates(_) => "templates-unavailable",
             Self::Vault(error) => error.code(),
-            Self::Keyring(kryptopass_keyring::Error::Canceled) => "canceled",
+            Self::Keyring(kryptopass_openpgp::Error::Canceled) => "canceled",
             Self::Keyring(_) => "keyring-failed",
             Self::Generator(_) => "generator-failed",
             Self::UnknownField => "unknown-field",

@@ -1,6 +1,6 @@
 //! Runs one validated request against the keyring and words its outcome.
 
-use kryptopass_keyring::{
+use kryptopass_openpgp::{
     DeleteScope, ExpiryTarget, Fetched, Fingerprint, ImportReport, Keyring, Published, SubkeyUsage,
 };
 
@@ -24,7 +24,7 @@ pub fn execute_operation(request_json: &str) -> Result<OperationOutcome, String>
     run(&Keyring::system(), request).map_err(|error| errors::describe(&error))
 }
 
-fn run(keyring: &Keyring, request: Request) -> kryptopass_keyring::Result<OperationOutcome> {
+fn run(keyring: &Keyring, request: Request) -> kryptopass_openpgp::Result<OperationOutcome> {
     Ok(match request {
         Request::Create { user_id, expiry } => {
             let fingerprint = keyring.create_key(&user_id, expiry)?;
