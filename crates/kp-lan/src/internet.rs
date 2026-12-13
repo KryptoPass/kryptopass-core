@@ -664,6 +664,7 @@ pub struct RelayGuest {
     ice_servers: Vec<RTCIceServer>,
     ice_policy: InternetIceTransportPolicy,
     privacy_guard: NetworkPolicyGuard,
+    host_present: bool,
 }
 
 /// The transport a [`RelayGuest`] negotiated and the session id the room's
@@ -690,19 +691,20 @@ impl RelayGuest {
             ice_servers,
             ice_policy,
             privacy_guard,
+            host_present: false,
         })
     }
 
-    /// Waits for the room's host, asks for a session as `local_device_id`, and
-    /// negotiates one reliable DataChannel as the WebRTC offerer.
-    pub async fn dial(mut self, local_device_id: [u8; 32]) -> Result<RelayDial, LanError> {
-        if local_device_id.iter().all(|byte| *byte == 0) {
-            return Err(LanError::InvalidSignaling);
+    /// Waits, up to the relay's ready limit, until the room's host is there.
+    /// Nothing is negotiated yet, so a caller may decide only now whether it
+    /// still wants this attempt.
+    pub async fn wait_for_host(&mut self) -> Result<(), LanError> {
+        if self.host_present {
+            return Ok(());
         }
         self.privacy_guard
             .ensure_current()
             .map_err(|_| LanError::NetworkPolicy)?;
-        let transport_guard = self.privacy_guard.clone();
         tokio::select! {
             result = timeout(RELAY_READY_TIMEOUT, receive_ready(&mut self.websocket)) => {
                 result.map_err(|_| LanError::Timeout)??;
@@ -711,7 +713,23 @@ impl RelayGuest {
                 return Err(LanError::NetworkPolicy);
             }
         }
+        self.host_present = true;
         tracing::info!(stage = "ready", "relay host present");
+        Ok(())
+    }
+
+    /// Asks the room's host for a session as `local_device_id` and negotiates
+    /// one reliable DataChannel as the WebRTC offerer. Waits for the host
+    /// first if [`Self::wait_for_host`] was not called.
+    pub async fn dial(mut self, local_device_id: [u8; 32]) -> Result<RelayDial, LanError> {
+        if local_device_id.iter().all(|byte| *byte == 0) {
+            return Err(LanError::InvalidSignaling);
+        }
+        self.wait_for_host().await?;
+        self.privacy_guard
+            .ensure_current()
+            .map_err(|_| LanError::NetworkPolicy)?;
+        let transport_guard = self.privacy_guard.clone();
         let dial = timeout(SIGNALING_TIMEOUT, async move {
             let device = lower_hex(&local_device_id);
             let request = serde_json::to_string(&RequestNotice {

@@ -200,6 +200,7 @@ fn start_owner_watcher(
         ready: Some(ready),
         listener: None,
         relay_workers: HashMap::new(),
+        dial_workers: HashMap::new(),
         sessions: HashMap::from([(peer_id, OwnedSession { handle: session })]),
         pending_attempts: HashMap::new(),
         next_attempt_id: 1,

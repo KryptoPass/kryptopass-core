@@ -775,6 +775,43 @@ impl PeerHost {
         session_id: [u8; 16],
         transport: WebRtcTransport,
         expected_peer: PublicIdentity,
+        cancelled: watch::Receiver<bool>,
+    ) -> Result<PairingOutcome<HostTransport>, PeerError> {
+        self.reconnect_session_as(
+            PairingRole::Responder,
+            session_id,
+            transport,
+            expected_peer,
+            cancelled,
+        )
+        .await
+    }
+
+    /// Like [`Self::open_reconnect_session`], for a carrier this device dialed
+    /// into the peer's room: here this device starts the Noise handshake.
+    pub async fn dial_reconnect_session(
+        &self,
+        session_id: [u8; 16],
+        transport: WebRtcTransport,
+        expected_peer: PublicIdentity,
+        cancelled: watch::Receiver<bool>,
+    ) -> Result<PairingOutcome<HostTransport>, PeerError> {
+        self.reconnect_session_as(
+            PairingRole::Initiator,
+            session_id,
+            transport,
+            expected_peer,
+            cancelled,
+        )
+        .await
+    }
+
+    async fn reconnect_session_as(
+        &self,
+        role: PairingRole,
+        session_id: [u8; 16],
+        transport: WebRtcTransport,
+        expected_peer: PublicIdentity,
         mut cancelled: watch::Receiver<bool>,
     ) -> Result<PairingOutcome<HostTransport>, PeerError> {
         if *cancelled.borrow() {
@@ -796,9 +833,9 @@ impl PeerHost {
             return Err(PeerError::Authentication);
         }
 
-        let mut config =
-            PairingConfig::reconnect(session_id, PairingRole::Responder, now_ms()?, expected_peer);
+        let mut config = PairingConfig::reconnect(session_id, role, now_ms()?, expected_peer);
         config.timeout = RECONNECT_PAIRING_TIMEOUT;
+        tracing::info!(?role, "reconnect handshake starting");
         let mut approval = RejectUnexpectedApproval;
         let operation = async {
             PairingEngine::new(

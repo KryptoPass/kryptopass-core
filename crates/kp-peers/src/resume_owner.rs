@@ -130,6 +130,8 @@ enum OwnerCommand {
         Box<Result<kryptopass_pairing::EstablishedSession<super::HostTransport>, AttemptFailure>>,
     ),
     RelayIncoming(Box<ResumeAttempt>),
+    /// A carrier this device dialed into the peer's room; it starts Noise.
+    RelayDialed(Box<ResumeAttempt>),
     Shutdown,
 }
 
@@ -170,6 +172,8 @@ struct OwnerRuntime {
     last_listener_bind: Option<Instant>,
     command_sender: mpsc::Sender<OwnerCommand>,
     relay_workers: HashMap<DeviceId, internet::RelayWorker>,
+    /// One worker per peer that announced a room, dialing it while idle.
+    dial_workers: HashMap<DeviceId, internet::RelayWorker>,
     network_settings: Option<super::NetworkPrivacySettings>,
     network_settings_error: bool,
     network_guard: Option<NetworkPolicyGuard>,
@@ -455,6 +459,7 @@ async fn run_owner(
         last_listener_bind: None,
         command_sender,
         relay_workers: HashMap::new(),
+        dial_workers: HashMap::new(),
         network_settings: None,
         network_settings_error: false,
         network_guard: None,
@@ -591,7 +596,7 @@ async fn run_owner(
             if let Ok(mut selector) = last_selector.lock() {
                 let _ = selector.take();
             }
-            state.start_attempt(attempt, &policy);
+            state.start_attempt(attempt, &policy, AttemptSide::Accepted);
         } else if let Some(Err(error)) = accepted_result {
             state.record_failed_selector(error, &policy, &last_selector);
         }
@@ -1120,7 +1125,12 @@ impl OwnerRuntime {
         })
     }
 
-    fn start_attempt(&mut self, attempt: ResumeAttempt, policy: &Arc<Mutex<AcceptPolicy>>) {
+    fn start_attempt(
+        &mut self,
+        attempt: ResumeAttempt,
+        policy: &Arc<Mutex<AcceptPolicy>>,
+        side: AttemptSide,
+    ) {
         let peer_id = DeviceId::from_bytes(attempt.initiator_device_id);
         if !attempt.transport.network_policy_current()
             || self
@@ -1169,7 +1179,7 @@ impl OwnerRuntime {
                 task_policy,
                 network_guard,
                 peer,
-                attempt,
+                (attempt, side),
                 cancel_receiver,
             )
             .await;
@@ -1494,7 +1504,10 @@ impl OwnerRuntime {
                 }
             }
             OwnerCommand::RelayIncoming(attempt) => {
-                self.start_attempt(*attempt, policy);
+                self.start_attempt(*attempt, policy, AttemptSide::Accepted);
+            }
+            OwnerCommand::RelayDialed(attempt) => {
+                self.start_attempt(*attempt, policy, AttemptSide::Dialed);
             }
             OwnerCommand::Shutdown => return true,
         }
@@ -1534,6 +1547,15 @@ fn schedule_stability_check(
     });
 }
 
+/// Who opened the carrier, and so who starts the Noise handshake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AttemptSide {
+    /// The peer reached this device (LAN listener or this device's room).
+    Accepted,
+    /// This device joined the peer's room.
+    Dialed,
+}
+
 fn clear_negotiating(policy: &Arc<Mutex<AcceptPolicy>>, peer: DeviceId) {
     if let Ok(mut current) = policy.lock() {
         current.negotiating.remove(&peer);
@@ -1560,7 +1582,7 @@ async fn open_incoming_attempt(
     policy: Arc<Mutex<AcceptPolicy>>,
     network_guard: NetworkPolicyGuard,
     expected: PublicIdentity,
-    attempt: ResumeAttempt,
+    (attempt, side): (ResumeAttempt, AttemptSide),
     mut cancelled: watch::Receiver<bool>,
 ) -> Result<kryptopass_pairing::EstablishedSession<super::HostTransport>, AttemptFailure> {
     let peer = expected.device_id;
@@ -1571,12 +1593,29 @@ async fn open_incoming_attempt(
     {
         return Err(AttemptFailure::Cancelled);
     }
-    let reconnect = host.open_reconnect_session(
-        attempt.session_id,
-        attempt.transport,
-        expected,
-        cancelled.clone(),
-    );
+    let reconnect_cancelled = cancelled.clone();
+    let reconnect = async {
+        match side {
+            AttemptSide::Accepted => {
+                host.open_reconnect_session(
+                    attempt.session_id,
+                    attempt.transport,
+                    expected,
+                    reconnect_cancelled.clone(),
+                )
+                .await
+            }
+            AttemptSide::Dialed => {
+                host.dial_reconnect_session(
+                    attempt.session_id,
+                    attempt.transport,
+                    expected,
+                    reconnect_cancelled.clone(),
+                )
+                .await
+            }
+        }
+    };
     let outcome = tokio::select! {
         _ = cancelled.changed() => return Err(AttemptFailure::Cancelled),
         _ = network_guard.wait_for_change(Duration::from_millis(250)) => return Err(AttemptFailure::Cancelled),
