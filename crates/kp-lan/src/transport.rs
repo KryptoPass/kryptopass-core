@@ -23,6 +23,8 @@ const INBOUND_FRAME_QUEUE_CAPACITY: usize = 32;
 const DATA_CHANNEL_OUTSTANDING_LIMIT: usize = 256 * 1024;
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Longest wait [`WebRtcTransport::set_receive_timeout`] accepts.
+const MAX_RECEIVE_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const CLOSE_DRAIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -66,6 +68,7 @@ pub struct WebRtcTransport {
     pump: Option<JoinHandle<()>>,
     route_guard_task: Option<JoinHandle<()>>,
     network_guard: Option<NetworkPolicyGuard>,
+    receive_timeout: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +105,17 @@ impl WebRtcTransport {
             pump: Some(pump),
             route_guard_task: None,
             network_guard: None,
+            receive_timeout: RECEIVE_TIMEOUT,
         }
+    }
+
+    /// How long one receive waits for a frame before the carrier is closed.
+    ///
+    /// The default (120 s) is shorter than a pairing that waits for a person to
+    /// compare the SAS; the pairing host raises it to its own deadline, which
+    /// the pairing engine enforces anyway. Clamped to 1 s..24 h.
+    pub fn set_receive_timeout(&mut self, wait: Duration) {
+        self.receive_timeout = wait.clamp(Duration::from_secs(1), MAX_RECEIVE_TIMEOUT);
     }
 
     /// Cancel this carrier if the guarded OS route generation changes.
@@ -324,7 +337,7 @@ impl PeerTransport for WebRtcTransport {
         let result = tokio::select! {
             biased;
             _ = wait_until_aborted(state) => Err(TransportError::Closed),
-            result = timeout(RECEIVE_TIMEOUT, self.inbound.recv()) => match result {
+            result = timeout(self.receive_timeout, self.inbound.recv()) => match result {
                 Ok(Some(frame)) => Ok(frame),
                 Ok(None) => Err(TransportError::Closed),
                 Err(_) => Err(TransportError::ReceiveTimedOut),

@@ -968,6 +968,12 @@ impl PeerHost {
         invitation: Option<&PairingInvitation>,
         approval: &mut UiApproval,
     ) -> Result<PairingOutcome<HostTransport>, PeerError> {
+        let mut transport = transport;
+        // The SAS wait is bounded by the pairing deadline, not by the carrier's
+        // shorter idle receive limit.
+        if let HostTransport::Lan(carrier) = &mut transport {
+            carrier.set_receive_timeout(config.timeout);
+        }
         PairingEngine::new(transport, &self.identity, Box::new(store), config)
             .map_err(classify)?
             .run(invitation, approval)

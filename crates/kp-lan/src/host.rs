@@ -41,6 +41,8 @@ use crate::{
 const SERVICE_TYPE: &str = "_kryptopass._tcp.local.";
 const DATA_CHANNEL_LABEL: &str = "kryptopass-v1";
 const SIGNALING_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pairing connections negotiated at once; more are refused until one ends.
+const MAX_PENDING_PAIRING_SOCKETS: usize = 8;
 // The answer carries a complete candidate snapshot (no Trickle ICE yet), so its
 // gathering wait sits on the peer's connect deadline. A reachable relay usually
 // allocates in well under a second; these caps only bound silent servers.
@@ -412,19 +414,53 @@ impl LanHost {
 
     /// Accept one Android-style SDP offer and establish a reliable DataChannel.
     ///
-    /// This first waits for the TCP signaling client. Once TCP connects, a
-    /// 30-second deadline covers WebSocket signaling, ICE gathering, and
-    /// DataChannel opening. Exactly one offer and one in-band
-    /// `kryptopass-v1` data channel are accepted.
+    /// The port is announced over mDNS, so anyone on the network can connect.
+    /// A connection that fails (wrong session path, bad signaling, timeout) is
+    /// logged and dropped, and the listener keeps waiting: a stranger reaching
+    /// the port first must not end the pairing. Up to
+    /// [`MAX_PENDING_PAIRING_SOCKETS`] connections negotiate at once, each under
+    /// a 30-second deadline covering WebSocket signaling, ICE gathering, and
+    /// DataChannel opening; further ones are refused until a slot frees. The
+    /// first one that opens the `kryptopass-v1` channel wins. The caller bounds
+    /// the overall wait.
     pub async fn accept(self) -> Result<WebRtcTransport, LanError> {
-        let (socket, remote) = self
-            .listener
-            .accept()
-            .await
-            .map_err(|_| LanError::Signaling)?;
-        match timeout(SIGNALING_TIMEOUT, self.accept_inner(socket, remote)).await {
-            Ok(result) => result,
-            Err(_) => at_stage(Err(LanError::Timeout), "negotiation_deadline"),
+        let host = Arc::new(self);
+        let mut pending = tokio::task::JoinSet::new();
+        let mut attempts: u32 = 0;
+        loop {
+            tokio::select! {
+                accepted = host.listener.accept() => {
+                    let (socket, remote) = accepted.map_err(|_| LanError::Signaling)?;
+                    attempts = attempts.saturating_add(1);
+                    if pending.len() >= MAX_PENDING_PAIRING_SOCKETS {
+                        tracing::warn!(attempt = attempts, pending = pending.len(), reason = "too_many_pending", "LAN pairing connection refused");
+                        drop(socket);
+                        continue;
+                    }
+                    tracing::info!(attempt = attempts, remote_family = if remote.is_ipv4() { "ipv4" } else { "ipv6" }, "LAN pairing connection accepted");
+                    let host = Arc::clone(&host);
+                    pending.spawn(async move {
+                        let result = match timeout(SIGNALING_TIMEOUT, host.accept_inner(socket, remote)).await {
+                            Ok(result) => result,
+                            Err(_) => at_stage(Err(LanError::Timeout), "negotiation_deadline"),
+                        };
+                        (attempts, result)
+                    });
+                }
+                Some(joined) = pending.join_next(), if !pending.is_empty() => {
+                    match joined {
+                        Ok((attempt, Ok(transport))) => {
+                            tracing::info!(attempt, "LAN pairing connection negotiated");
+                            pending.abort_all();
+                            return Ok(transport);
+                        }
+                        Ok((attempt, Err(error))) => {
+                            tracing::warn!(attempt, %error, "LAN pairing connection dropped; still waiting");
+                        }
+                        Err(_) => tracing::warn!("LAN pairing negotiation task ended abnormally"),
+                    }
+                }
+            }
         }
     }
 
