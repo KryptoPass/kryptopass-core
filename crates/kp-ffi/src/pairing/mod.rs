@@ -8,6 +8,7 @@
 mod identity;
 mod invitation;
 mod listener;
+mod offer;
 mod session;
 mod transport;
 mod types;
@@ -20,6 +21,7 @@ use kryptopass_pairing::{PairingConfig, PairingEngine, PairingRole, sas_emoji_ca
 pub use identity::{FfiDeviceIdentity, device_id_for_signing_key, is_valid_public_identity};
 pub use invitation::FfiInvitation;
 pub use listener::{FfiApproval, FfiCancellation, FfiPairingListener, FfiTrustStore};
+pub use offer::{FfiLanEndpoint, FfiPairingOffer, decode_pairing_offer, encode_pairing_offer};
 pub use session::FfiSession;
 pub use transport::FfiTransport;
 pub use types::{

@@ -10,6 +10,7 @@
 
 mod address;
 mod candidate;
+mod offer;
 mod policy;
 mod rule;
 
@@ -21,6 +22,10 @@ pub use address::{
     select_local_bind_address,
 };
 pub use candidate::{CandidateVerdict, classify_candidate};
+pub use offer::{
+    MAX_OFFER_ADDRESSES, OfferInterface, OfferInterfaceKind, listen_addresses, offer_addresses,
+    offer_interfaces,
+};
 pub use policy::{
     NetworkPolicyError, NetworkPolicyGuard, NetworkPrivacyPolicy, NetworkRouteSnapshot, NetworkUse,
     RouteSnapshotSource, RouteStatus, VpnMode, VpnStatus, is_tunnel_interface,

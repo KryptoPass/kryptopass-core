@@ -69,13 +69,17 @@ pub enum HostEvent {
 pub enum PeerNetwork {
     /// Original emulator-only adapter, bound to IPv4 loopback.
     EmulatorLoopback,
-    /// Reliable ordered WebRTC DataChannel, with local WebSocket signaling.
-    Lan { bind_ip: IpAddr },
+    /// Reliable ordered WebRTC DataChannel, with local WebSocket signaling on
+    /// every listed address.
+    Lan { bind_ips: Vec<IpAddr> },
     /// WebRTC through a public untrusted rendezvous relay; identity stays in Noise.
     Internet { route: RelayRoute },
-    /// Both at once: one invitation carries the LAN address and the relay room,
-    /// and the first carrier the phone reaches wins. Neither grants trust.
-    Auto { bind_ip: IpAddr, route: RelayRoute },
+    /// Both at once: one invitation carries the LAN addresses and the relay
+    /// room, and the first carrier the phone reaches wins. Neither grants trust.
+    Auto {
+        bind_ips: Vec<IpAddr>,
+        route: RelayRoute,
+    },
 }
 
 impl PeerNetwork {
@@ -88,11 +92,11 @@ impl PeerNetwork {
     }
 
     /// LAN plus a fresh rendezvous room, so pairing works off the local network too.
-    pub fn auto(bind_ip: IpAddr, relay_origin: &str) -> Result<Self, PeerError> {
+    pub fn auto(bind_ips: Vec<IpAddr>, relay_origin: &str) -> Result<Self, PeerError> {
         let Self::Internet { route } = Self::internet(relay_origin)? else {
             return Err(PeerError::Link);
         };
-        Ok(Self::Auto { bind_ip, route })
+        Ok(Self::Auto { bind_ips, route })
     }
 
     /// The relay room, when this carrier uses one.
@@ -812,10 +816,10 @@ impl PeerHost {
                     .await
                     .map_err(|_| PeerError::Link)?,
             ),
-            PeerNetwork::Lan { bind_ip } => {
+            PeerNetwork::Lan { bind_ips } => {
                 guard.preflight(NetworkUse::Lan)?;
                 LocalListener::Lan(
-                    LanHost::bind(*bind_ip, session_id)
+                    LanHost::bind_all(bind_ips, session_id)
                         .await
                         .map_err(|_| PeerError::Link)?,
                 )
@@ -823,11 +827,14 @@ impl PeerHost {
             PeerNetwork::Internet { route } => {
                 LocalListener::Internet(Box::new(self.relay_host(route, &guard).await?))
             }
-            PeerNetwork::Auto { bind_ip, route } => {
+            PeerNetwork::Auto { bind_ips, route } => {
                 let relay = Box::new(self.relay_host(route, &guard).await?);
                 // A privacy policy that forbids LAN leaves the relay alone.
                 let lan = match guard.preflight(NetworkUse::Lan) {
-                    Ok(()) => LanHost::bind(*bind_ip, session_id).await.ok(),
+                    Ok(()) if !bind_ips.is_empty() => {
+                        LanHost::bind_all(bind_ips, session_id).await.ok()
+                    }
+                    Ok(()) => None,
                     Err(_) => None,
                 };
                 match lan {
@@ -856,65 +863,38 @@ impl PeerHost {
         } else {
             None
         };
-        let session_hex = hex(&session_id);
-        let data = if let Some(invite) = invitation.as_ref() {
-            let qr = invite
-                .to_qr_bytes()
-                .map_err(|_| PeerError::Authentication)?;
-            URL_SAFE_NO_PAD.encode(qr.as_bytes())
-        } else {
-            self.identity.device_id().to_string()
-        };
-        let kind = if invitation.is_some() {
-            "pair"
-        } else {
-            "reconnect"
-        };
-        let bootstrap = match (&network, &listener) {
-            (PeerNetwork::Auto { bind_ip, route }, LocalListener::Auto(..)) => {
-                let value = serde_json::json!({
-                    "v": 1, "host": bind_ip.to_string(), "port": port,
-                    "relay": route.relay_origin(), "room": route.room_hex(),
-                    "session": session_hex, "kind": kind, "data": data,
-                });
-                let bytes = serde_json::to_vec(&value).map_err(|_| PeerError::Link)?;
-                format!("kpauto1:{}", URL_SAFE_NO_PAD.encode(bytes))
-            }
-            (PeerNetwork::Auto { route, .. }, _) => {
-                let value = serde_json::json!({
-                    "v": 1, "relay": route.relay_origin(), "room": route.room_hex(),
-                    "session": session_hex, "kind": kind, "data": data,
-                });
-                let bytes = serde_json::to_vec(&value).map_err(|_| PeerError::Link)?;
-                format!("kpnet1:{}", URL_SAFE_NO_PAD.encode(bytes))
-            }
-            _ => match &network {
-                PeerNetwork::EmulatorLoopback => format!(
-                    "{}:{port}:{session_hex}:{data}",
+        let bootstrap = match &listener {
+            LocalListener::Emulator(_) => {
+                let data = if let Some(invite) = invitation.as_ref() {
+                    let qr = invite
+                        .to_qr_bytes()
+                        .map_err(|_| PeerError::Authentication)?;
+                    URL_SAFE_NO_PAD.encode(qr.as_bytes())
+                } else {
+                    self.identity.device_id().to_string()
+                };
+                format!(
+                    "{}:{port}:{}:{data}",
                     if invitation.is_some() {
                         "kpdev1"
                     } else {
                         "kpdevr1"
-                    }
-                ),
-                PeerNetwork::Lan { bind_ip } => {
-                    let value = serde_json::json!({
-                        "v": 1, "host": bind_ip.to_string(), "port": port,
-                        "session": session_hex, "kind": if invitation.is_some() { "pair" } else { "reconnect" }, "data": data,
-                    });
-                    let bytes = serde_json::to_vec(&value).map_err(|_| PeerError::Link)?;
-                    format!("kplan1:{}", URL_SAFE_NO_PAD.encode(bytes))
-                }
-                PeerNetwork::Internet { route } => {
-                    let value = serde_json::json!({
-                        "v": 1, "relay": route.relay_origin(), "room": route.room_hex(),
-                        "session": session_hex, "kind": if invitation.is_some() { "pair" } else { "reconnect" }, "data": data,
-                    });
-                    let bytes = serde_json::to_vec(&value).map_err(|_| PeerError::Link)?;
-                    format!("kpnet1:{}", URL_SAFE_NO_PAD.encode(bytes))
-                }
-                PeerNetwork::Auto { .. } => return Err(PeerError::Link),
-            },
+                    },
+                    hex(&session_id),
+                )
+            }
+            LocalListener::Lan(lan) => {
+                self.pairing_offer(session_id, invitation.as_ref(), &lan.endpoints(), None)?
+            }
+            LocalListener::Auto(lan, _) => self.pairing_offer(
+                session_id,
+                invitation.as_ref(),
+                &lan.endpoints(),
+                network.route(),
+            )?,
+            LocalListener::Internet(_) => {
+                self.pairing_offer(session_id, invitation.as_ref(), &[], network.route())?
+            }
         };
         events
             .send(HostEvent::Bootstrap(bootstrap))
@@ -1023,6 +1003,68 @@ impl PeerHost {
             self.set_internet_route(outcome.peer.device_id, route)?;
         }
         Ok(outcome)
+    }
+
+    /// The `kp2:` QR text for this session: the invitation (or this device's
+    /// id for a reconnect), every LAN endpoint in order, and the relay room.
+    fn pairing_offer(
+        &self,
+        session_id: [u8; 16],
+        invitation: Option<&PairingInvitation>,
+        lan: &[std::net::SocketAddr],
+        route: Option<&RelayRoute>,
+    ) -> Result<String, PeerError> {
+        use kryptopass_protocol::proto;
+        let purpose = match invitation {
+            Some(invite) => {
+                let qr = invite
+                    .to_qr_bytes()
+                    .map_err(|_| PeerError::Authentication)?;
+                let wire = kryptopass_protocol::decode_pairing_invite(qr.as_bytes())
+                    .map_err(|_| PeerError::Authentication)?;
+                proto::pairing_offer::Purpose::Invite(wire)
+            }
+            None => proto::pairing_offer::Purpose::ReconnectDeviceId(
+                self.identity.device_id().as_bytes().to_vec(),
+            ),
+        };
+        let mut offer = proto::PairingOffer {
+            version: kryptopass_protocol::OFFER_VERSION,
+            session_id: session_id.to_vec(),
+            purpose: Some(purpose),
+            lan: lan
+                .iter()
+                .take(kryptopass_protocol::MAX_OFFER_ENDPOINTS)
+                .map(|endpoint| proto::LanEndpoint {
+                    address: match endpoint.ip() {
+                        IpAddr::V4(address) => address.octets().to_vec(),
+                        IpAddr::V6(address) => address.octets().to_vec(),
+                    },
+                    port: u32::from(endpoint.port()),
+                })
+                .collect(),
+            relay_origin: route
+                .map(|route| route.relay_origin().to_owned())
+                .unwrap_or_default(),
+            room: route.map(|route| route.room().to_vec()).unwrap_or_default(),
+        };
+        let code = kryptopass_protocol::encode_pairing_offer(&offer);
+        if let Some(proto::pairing_offer::Purpose::Invite(wire)) = offer.purpose.as_mut() {
+            zeroize::Zeroize::zeroize(&mut wire.single_use_token);
+        }
+        let code = code.map_err(|error| {
+            tracing::warn!(%error, "Pairing offer could not be encoded");
+            PeerError::Link
+        })?;
+        tracing::info!(
+            reconnect = invitation.is_none(),
+            lan_endpoints = offer.lan.len(),
+            ipv4 = lan.iter().filter(|endpoint| endpoint.is_ipv4()).count(),
+            internet = route.is_some(),
+            chars = code.len(),
+            "Pairing offer ready"
+        );
+        Ok(code)
     }
 
     async fn relay_host(

@@ -64,8 +64,8 @@ const DATA_CHANNEL_SEND_BUFFER_LIMIT: usize = 256 * 1024;
 /// An mDNS error only disables discovery; the returned host remains usable with
 /// an address entered or discovered through another local mechanism.
 pub struct LanHost {
-    listener: TcpListener,
-    address: IpAddr,
+    /// One listener per offered address, on the same port when the OS allows.
+    listeners: Vec<TcpListener>,
     session_id: [u8; 16],
     discovery: Option<MdnsRegistration>,
 }
@@ -90,9 +90,10 @@ pub struct ReconnectHost {
 /// creates a WebRTC peer connection. Identity authentication still belongs to
 /// the caller's fresh Noise handshake.
 pub struct ResumeListener {
-    listener_v4: TcpListener,
+    /// One listener per address, all on `port`.
+    listeners: Vec<TcpListener>,
     port: u16,
-    bind_address: IpAddr,
+    bind_addresses: Vec<IpAddr>,
     network_guard: Option<NetworkPolicyGuard>,
     accept_state: AsyncMutex<ReconnectAcceptState>,
     discovery: Mutex<ResumeDiscovery>,
@@ -119,60 +120,97 @@ impl ResumeListener {
     pub async fn bind(local_device_id: [u8; 32]) -> Result<Self, LanError> {
         Self::bind_inner(
             local_device_id,
-            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            &[IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
             None,
         )
         .await
     }
 
-    /// Bind and advertise one explicitly selected local address after the
-    /// persisted local policy allows LAN use.
+    /// Bind and advertise every given local address, on one shared port,
+    /// after the persisted local policy allows LAN use.
     pub async fn bind_with_privacy(
         local_device_id: [u8; 32],
-        bind_address: IpAddr,
+        bind_addresses: &[IpAddr],
         guard: NetworkPolicyGuard,
     ) -> Result<Self, LanError> {
         guard
             .preflight(NetworkUse::Lan)
             .map_err(|_| LanError::NetworkPolicy)?;
-        Self::bind_inner(local_device_id, bind_address, Some(guard)).await
+        Self::bind_inner(local_device_id, bind_addresses, Some(guard)).await
     }
 
     async fn bind_inner(
         local_device_id: [u8; 32],
-        bind_address: IpAddr,
+        requested: &[IpAddr],
         network_guard: Option<NetworkPolicyGuard>,
     ) -> Result<Self, LanError> {
         if local_device_id.iter().all(|byte| *byte == 0) {
             return Err(LanError::InvalidSession);
-        }
-        if !is_supported_address(bind_address) {
-            return Err(LanError::InvalidAddress);
         }
         if let Some(guard) = network_guard.as_ref() {
             guard
                 .preflight(NetworkUse::Lan)
                 .map_err(|_| LanError::NetworkPolicy)?;
         }
-        let listener_v4 = TcpListener::bind(SocketAddr::new(bind_address, 0))
-            .await
-            .map_err(|_| LanError::Bind)?;
-        let port = listener_v4.local_addr().map_err(|_| LanError::Bind)?.port();
-        let (registrations, addresses) = register_resume_mdns(local_device_id, port, bind_address);
+        // The port is announced once, in the session hello, so every address
+        // must share it. An address where it is taken is left out.
+        let mut listeners: Vec<TcpListener> = Vec::with_capacity(requested.len());
+        let mut bind_addresses = Vec::with_capacity(requested.len());
+        let mut port = 0;
+        for (index, address) in requested.iter().copied().enumerate() {
+            let family = if address.is_ipv4() { "ipv4" } else { "ipv6" };
+            if !is_supported_address(address) || bind_addresses.contains(&address) {
+                tracing::warn!(
+                    index,
+                    family,
+                    reason = "unsupported_or_repeated",
+                    "LAN resume address skipped"
+                );
+                continue;
+            }
+            match TcpListener::bind(SocketAddr::new(address, port)).await {
+                Ok(listener) => {
+                    if port == 0 {
+                        port = listener.local_addr().map_err(|_| LanError::Bind)?.port();
+                    }
+                    tracing::info!(index, family, port, "LAN resume listener bound");
+                    listeners.push(listener);
+                    bind_addresses.push(address);
+                }
+                Err(error) => {
+                    tracing::warn!(index, family, port, kind = ?error.kind(), "LAN resume listener bind failed there");
+                }
+            }
+        }
+        if listeners.is_empty() {
+            return Err(
+                if requested
+                    .iter()
+                    .any(|address| is_supported_address(*address))
+                {
+                    LanError::Bind
+                } else {
+                    LanError::InvalidAddress
+                },
+            );
+        }
+        let (registrations, addresses) =
+            register_resume_mdns(local_device_id, port, &bind_addresses);
         tracing::info!(
             port,
-            mdns_services = addresses.len(),
-            selected_family = if bind_address.is_ipv4() {
-                "ipv4"
-            } else {
-                "ipv6"
-            },
+            listeners = listeners.len(),
+            requested = requested.len(),
+            ipv4 = bind_addresses
+                .iter()
+                .filter(|address| address.is_ipv4())
+                .count(),
+            mdns_addresses = addresses.len(),
             "LAN resume listener ready"
         );
         Ok(Self {
-            listener_v4,
+            listeners,
             port,
-            bind_address,
+            bind_addresses,
             network_guard,
             accept_state: AsyncMutex::new(ReconnectAcceptState {
                 last_accepted_at: None,
@@ -184,7 +222,13 @@ impl ResumeListener {
         })
     }
 
-    /// Return the ephemeral TCP port on the explicitly selected address.
+    /// The addresses this listener is bound to.
+    #[must_use]
+    pub fn addresses(&self) -> &[IpAddr] {
+        &self.bind_addresses
+    }
+
+    /// Return the ephemeral TCP port shared by every address.
     #[must_use]
     pub const fn port(&self) -> u16 {
         self.port
@@ -195,8 +239,12 @@ impl ResumeListener {
         let permitted = self.network_guard.as_ref().is_none_or(|guard| {
             guard.preflight(NetworkUse::Lan).is_ok() && guard.ensure_current().is_ok()
         });
-        let addresses = if permitted && !self.bind_address.is_loopback() {
-            vec![self.bind_address]
+        let addresses: Vec<IpAddr> = if permitted {
+            self.bind_addresses
+                .iter()
+                .copied()
+                .filter(|address| !address.is_loopback())
+                .collect()
         } else {
             Vec::new()
         };
@@ -212,7 +260,7 @@ impl ResumeListener {
                 };
             } else {
                 let (registrations, registered_addresses) =
-                    register_resume_mdns(local_device_id, self.port, self.bind_address);
+                    register_resume_mdns(local_device_id, self.port, &self.bind_addresses);
                 // Replace the prior advertisements only after the new set has
                 // been registered successfully, preserving discovery on errors.
                 if !registered_addresses.is_empty() {
@@ -266,7 +314,13 @@ impl ResumeListener {
         if let Some(last_accepted_at) = state.last_accepted_at {
             sleep_until(last_accepted_at + RECONNECT_ACCEPT_INTERVAL).await;
         }
-        let accepted = self.listener_v4.accept().await;
+        let (accepted, listener_index, _) = futures_util::future::select_all(
+            self.listeners
+                .iter()
+                .map(|listener| Box::pin(listener.accept())),
+        )
+        .await;
+        tracing::debug!(listener = listener_index, "LAN resume socket arrived");
         let (socket, remote) = accepted.map_err(|_| LanError::Signaling)?;
         state.last_accepted_at = Some(Instant::now());
         drop(state);
@@ -373,33 +427,109 @@ impl LanHost {
     /// The session identifier is used only in the local WebSocket path. It is
     /// never included in DNS-SD records.
     pub async fn bind(address: IpAddr, session_id: [u8; 16]) -> Result<Self, LanError> {
-        if !is_supported_address(address) {
-            return Err(LanError::InvalidAddress);
-        }
+        Self::bind_all(&[address], session_id).await
+    }
+
+    /// Bind one signaling listener per address, all on the same port when
+    /// possible, so one pairing session answers on every offered interface.
+    /// Unsupported addresses and ones that fail to bind are skipped and
+    /// logged; at least one must bind. mDNS advertises the first non-loopback
+    /// address.
+    pub async fn bind_all(addresses: &[IpAddr], session_id: [u8; 16]) -> Result<Self, LanError> {
         if session_id.iter().all(|byte| *byte == 0) {
             return Err(LanError::InvalidSession);
         }
-
-        let listener = TcpListener::bind(SocketAddr::new(address, 0))
-            .await
-            .map_err(|_| LanError::Bind)?;
-        let port = listener.local_addr().map_err(|_| LanError::Bind)?.port();
-        let discovery = register_mdns(address, port);
-        tracing::info!(mdns_available = discovery.is_some(), "LAN listener ready");
+        let mut listeners: Vec<TcpListener> = Vec::with_capacity(addresses.len());
+        let mut shared_port = 0;
+        for (index, address) in addresses.iter().copied().enumerate() {
+            let family = if address.is_ipv4() { "ipv4" } else { "ipv6" };
+            if !is_supported_address(address) {
+                tracing::warn!(
+                    index,
+                    family,
+                    reason = "unsupported_address",
+                    "LAN listener skipped"
+                );
+                continue;
+            }
+            if listeners.iter().any(|listener| {
+                listener
+                    .local_addr()
+                    .is_ok_and(|local| local.ip() == address)
+            }) {
+                continue;
+            }
+            let listener = match TcpListener::bind(SocketAddr::new(address, shared_port)).await {
+                Ok(listener) => Ok(listener),
+                Err(_) if shared_port != 0 => {
+                    tracing::info!(
+                        index,
+                        family,
+                        "LAN listener port in use there; taking another"
+                    );
+                    TcpListener::bind(SocketAddr::new(address, 0)).await
+                }
+                Err(error) => Err(error),
+            };
+            match listener {
+                Ok(listener) => {
+                    let port = listener.local_addr().map_err(|_| LanError::Bind)?.port();
+                    if shared_port == 0 {
+                        shared_port = port;
+                    }
+                    tracing::info!(index, family, port, "LAN listener bound");
+                    listeners.push(listener);
+                }
+                Err(error) => {
+                    tracing::warn!(index, family, kind = ?error.kind(), "LAN listener bind failed");
+                }
+            }
+        }
+        if listeners.is_empty() {
+            tracing::warn!(offered = addresses.len(), "No LAN listener could be bound");
+            return Err(
+                if addresses
+                    .iter()
+                    .any(|address| is_supported_address(*address))
+                {
+                    LanError::Bind
+                } else {
+                    LanError::InvalidAddress
+                },
+            );
+        }
+        let discovery = listeners
+            .iter()
+            .filter_map(|listener| listener.local_addr().ok())
+            .find(|local| !local.ip().is_loopback())
+            .and_then(|local| register_mdns(local.ip(), local.port()));
+        tracing::info!(
+            listeners = listeners.len(),
+            offered = addresses.len(),
+            mdns_available = discovery.is_some(),
+            "LAN listener ready"
+        );
 
         Ok(Self {
-            listener,
-            address,
+            listeners,
             session_id,
             discovery,
         })
     }
 
-    /// Return the ephemeral TCP port used for local signaling.
+    /// Every address and port this host listens on, in the offered order.
+    pub fn endpoints(&self) -> Vec<SocketAddr> {
+        self.listeners
+            .iter()
+            .filter_map(|listener| listener.local_addr().ok())
+            .collect()
+    }
+
+    /// Return the ephemeral TCP port of the first listener.
     pub fn port(&self) -> u16 {
-        self.listener
-            .local_addr()
-            .map(|address| address.port())
+        self.endpoints()
+            .first()
+            .map(SocketAddr::port)
             .unwrap_or_default()
     }
 
@@ -428,8 +558,11 @@ impl LanHost {
         let mut attempts: u32 = 0;
         loop {
             tokio::select! {
-                accepted = host.listener.accept() => {
+                (accepted, listener_index, _) = futures_util::future::select_all(
+                    host.listeners.iter().map(|listener| Box::pin(listener.accept())),
+                ) => {
                     let (socket, remote) = accepted.map_err(|_| LanError::Signaling)?;
+                    tracing::debug!(listener = listener_index, "LAN pairing socket arrived");
                     attempts = attempts.saturating_add(1);
                     if pending.len() >= MAX_PENDING_PAIRING_SOCKETS {
                         tracing::warn!(attempt = attempts, pending = pending.len(), reason = "too_many_pending", "LAN pairing connection refused");
@@ -468,10 +601,12 @@ impl LanHost {
         socket: tokio::net::TcpStream,
         remote: SocketAddr,
     ) -> Result<WebRtcTransport, LanError> {
+        // Answer from the address the peer reached: WebRTC binds there too.
+        let local = socket.local_addr().map_err(|_| LanError::Signaling)?;
         negotiate_socket(
             socket,
             remote,
-            self.address,
+            local.ip(),
             SignalingEndpoint::Pairing(self.session_id),
         )
         .await
@@ -836,9 +971,14 @@ fn register_mdns(address: IpAddr, port: u16) -> Option<MdnsRegistration> {
 fn register_resume_mdns(
     local_device_id: [u8; 32],
     port: u16,
-    address: IpAddr,
+    addresses: &[IpAddr],
 ) -> (Vec<MdnsRegistration>, Vec<IpAddr>) {
-    if address.is_loopback() {
+    let addresses: Vec<IpAddr> = addresses
+        .iter()
+        .copied()
+        .filter(|address| !address.is_loopback())
+        .collect();
+    if addresses.is_empty() {
         return (Vec::new(), Vec::new());
     }
     let Some(daemon) = ServiceDaemon::new().ok() else {
@@ -863,7 +1003,7 @@ fn register_resume_mdns(
         SERVICE_TYPE,
         &instance,
         &hostname,
-        address,
+        addresses.as_slice(),
         port,
         &properties[..],
     ) else {
@@ -880,7 +1020,7 @@ fn register_resume_mdns(
             daemon,
             fullnames: vec![fullname],
         }],
-        vec![address],
+        addresses,
     )
 }
 

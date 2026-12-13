@@ -11,9 +11,11 @@ publish = false
 name = "kryptopass_protocol"
 
 [dependencies]
+base64 = "0.22"
 prost = "0.14.4"
 sha2 = "0.10"
 thiserror = "2.0"
+zeroize = "1"
 
 [build-dependencies]
 prost-build = "0.14.4"

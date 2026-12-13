@@ -337,3 +337,24 @@ message RouteAnnouncement {
   string relay_origin = 1;         // wss://host[:port], no path, query or userinfo; 8..255 bytes
   bytes room = 2;                  // 32 bytes, not all zero
 }
+
+// Out-of-band offer shown as a QR code: "kp2:" followed by this message in
+// unpadded base64url. It carries routes and, for a first pairing, the bearer
+// invitation; trust still comes only from Noise and the confirmation code.
+message PairingOffer {
+  uint32 version = 1;               // required; currently 2
+  bytes session_id = 2;             // 16 bytes, not all zero
+  oneof purpose {
+    PairingInvite invite = 3;       // first pairing
+    bytes reconnect_device_id = 4;  // 32 bytes: the trusted device offering to reconnect
+  }
+  repeated LanEndpoint lan = 5;     // at most 16, in the order to try them
+  string relay_origin = 6;          // empty, or wss://host[:port] as in RouteAnnouncement
+  bytes room = 7;                   // 32 bytes when relay_origin is set, otherwise empty
+}
+
+// One local address the offering device listens on.
+message LanEndpoint {
+  bytes address = 1;                // 4 or 16 bytes
+  uint32 port = 2;                  // 1..65535
+}

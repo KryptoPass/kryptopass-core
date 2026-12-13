@@ -33,6 +33,13 @@ pub const MAX_ACTIVE_TRANSFERS: usize = 2;
 /// Maximum declared bytes reserved by simultaneous assemblies.
 pub const MAX_BUFFERED_TRANSFER_BYTES: usize = 8 * 1024 * 1024;
 
+mod offer;
+
+pub use offer::{
+    MAX_OFFER_CHARS, MAX_OFFER_ENDPOINTS, OFFER_PREFIX, OFFER_VERSION, decode_pairing_offer,
+    encode_pairing_offer,
+};
+
 /// Types generated from the shared Protocol Buffers schema.
 pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/org.kryptopass.protocol.v1.rs"));
@@ -888,7 +895,11 @@ fn skip(
     Ok(())
 }
 
-fn require_id(value: &[u8], length: usize, field: &'static str) -> Result<(), ProtocolError> {
+pub(crate) fn require_id(
+    value: &[u8],
+    length: usize,
+    field: &'static str,
+) -> Result<(), ProtocolError> {
     if value.len() != length || value.iter().all(|byte| *byte == 0) {
         return Err(ProtocolError::InvalidField { field });
     }
@@ -913,7 +924,7 @@ fn require_fingerprint(value: &[u8]) -> Result<(), ProtocolError> {
     }
 }
 
-fn validate_pairing_invite(value: &proto::PairingInvite) -> Result<(), ProtocolError> {
+pub(crate) fn validate_pairing_invite(value: &proto::PairingInvite) -> Result<(), ProtocolError> {
     require_id(&value.invite_id, 16, "invite_id")?;
     require_id(&value.single_use_token, 32, "single_use_token")?;
     if value.expires_at_unix_ms == 0 {
@@ -1116,7 +1127,12 @@ fn validate_approval_cancel(value: &proto::ApprovalCancel) -> Result<(), Protoco
 /// A bare `wss://` origin (host and optional port) and a 32-byte room. The
 /// receiver still parses the origin with its own relay rules before dialing.
 fn validate_route_announcement(value: &proto::RouteAnnouncement) -> Result<(), ProtocolError> {
-    let origin = value.relay_origin.as_str();
+    validate_relay_origin(&value.relay_origin)?;
+    require_id(&value.room, 32, "room")
+}
+
+/// A bare `wss://host[:port]` origin: no path, query or userinfo.
+pub(crate) fn validate_relay_origin(origin: &str) -> Result<(), ProtocolError> {
     let authority = origin.strip_prefix("wss://").unwrap_or_default();
     let valid_origin = (8..=255).contains(&origin.len())
         && !authority.is_empty()
@@ -1128,7 +1144,7 @@ fn validate_route_announcement(value: &proto::RouteAnnouncement) -> Result<(), P
             field: "relay_origin",
         });
     }
-    require_id(&value.room, 32, "room")
+    Ok(())
 }
 
 fn validate_session_ping(value: &proto::SessionPing) -> Result<(), ProtocolError> {

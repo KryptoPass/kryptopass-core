@@ -191,8 +191,8 @@ pub fn select_local_bind_address(
         .or_else(|| system_selected.filter(|address| assigned.contains(address)))
 }
 
-/// Whether `address` is usable on a local segment: private, link-local or
-/// loopback IPv4, and IPv6 ULA or loopback.
+/// Whether `address` is usable on a local segment: private, shared (mesh
+/// VPN), link-local or loopback IPv4, and IPv6 ULA or loopback.
 pub fn is_supported_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_supported_v4(address),
@@ -222,7 +222,18 @@ fn is_supported_v4(address: Ipv4Addr) -> bool {
     !address.is_unspecified()
         && !address.is_multicast()
         && address != Ipv4Addr::BROADCAST
-        && (address.is_private() || address.is_link_local() || address.is_loopback())
+        && (address.is_private()
+            || address.is_link_local()
+            || address.is_loopback()
+            || is_shared_v4(address))
+}
+
+/// 100.64.0.0/10 (RFC 6598). Mesh VPNs such as Tailscale number their peers
+/// here, so it is a local segment for LAN purposes; it is never offered for
+/// Internet ICE.
+fn is_shared_v4(address: Ipv4Addr) -> bool {
+    let [first, second, ..] = address.octets();
+    first == 100 && second & 0xc0 == 64
 }
 
 fn is_supported_v6(address: Ipv6Addr) -> bool {

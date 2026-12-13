@@ -535,6 +535,16 @@ async fn run_owner(
                 }
                 _ = interface_refresh.tick() => {
                     state.sync_relay_workers(&policy);
+                    if state.listener_addresses_changed() && state.pending_attempts.is_empty() {
+                        // Rebound on the next retry tick, with the new set.
+                        state.listener = None;
+                        state.last_listener_bind = None;
+                        if let Some(ready) = state.ready.as_mut() {
+                            ready.reconnect_port = 0;
+                        }
+                        state.publish_ready(&snapshots);
+                        break;
+                    }
                     if let (Some(listener), Some(host)) = (state.listener.as_ref(), state.host.as_ref()) {
                         listener.refresh_mdns(*host.public_identity().device_id.as_bytes());
                     }
@@ -848,27 +858,23 @@ impl OwnerRuntime {
             }
             return;
         }
-        let assigned = kryptopass_net::local_addresses().unwrap_or_default();
-        let Some(bind_address) = kryptopass_net::select_local_bind_address(
-            settings.lan_bind_ip,
-            &assigned,
-            kryptopass_net::os_selected_local_address(),
-        ) else {
-            tracing::warn!(
-                reason = "no_lan_address",
-                assigned = assigned.len(),
-                "LAN resume listener not started"
-            );
+        let bind_addresses = kryptopass_net::listen_addresses(settings.lan_bind_ip);
+        if bind_addresses.is_empty() {
+            tracing::warn!(reason = "no_lan_address", "LAN resume listener not started");
             self.listener = None;
             if let Some(ready) = self.ready.as_mut() {
                 ready.reconnect_port = 0;
             }
             return;
-        };
+        }
         let identity = host.public_identity();
         self.last_listener_bind = Some(Instant::now());
-        match ResumeListener::bind_with_privacy(*identity.device_id.as_bytes(), bind_address, guard)
-            .await
+        match ResumeListener::bind_with_privacy(
+            *identity.device_id.as_bytes(),
+            &bind_addresses,
+            guard,
+        )
+        .await
         {
             Ok(listener) => {
                 let port = listener.port();
@@ -885,6 +891,28 @@ impl OwnerRuntime {
                 }
             }
         }
+    }
+
+    /// Whether the interfaces now offer other addresses than the listener's.
+    fn listener_addresses_changed(&self) -> bool {
+        let (Some(listener), Some(settings)) =
+            (self.listener.as_ref(), self.network_settings.as_ref())
+        else {
+            return false;
+        };
+        let mut wanted = kryptopass_net::listen_addresses(settings.lan_bind_ip);
+        let mut bound = listener.addresses().to_vec();
+        wanted.sort_unstable();
+        bound.sort_unstable();
+        let changed = !wanted.is_empty() && wanted != bound;
+        if changed {
+            tracing::info!(
+                bound = bound.len(),
+                wanted = wanted.len(),
+                "LAN addresses changed; rebinding the resume listener"
+            );
+        }
+        changed
     }
 
     async fn retry_listener(&mut self) {
