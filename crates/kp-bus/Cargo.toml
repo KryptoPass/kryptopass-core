@@ -1,0 +1,20 @@
+[package]
+name = "kp-bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "KryptoPass D-Bus API (org.kryptopass.Vault), served by the vault owner"
+
+[lib]
+name = "kryptopass_bus"
+
+[dependencies]
+# The zvariant dict derives expand to serde code.
+serde = "1"
+tracing = "0.1"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[lints]
+workspace = true
