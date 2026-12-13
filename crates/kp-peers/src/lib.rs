@@ -1113,7 +1113,7 @@ fn validate_private_artifact(path: &Path, maximum_size: u64) -> Result<(), PeerE
     let metadata = fs::symlink_metadata(path).map_err(|_| PeerError::Profile)?;
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.uid() != kryptopass_process::effective_uid()
         || metadata.nlink() != 1
         || metadata.mode() & 0o777 != 0o600
         || metadata.len() > maximum_size

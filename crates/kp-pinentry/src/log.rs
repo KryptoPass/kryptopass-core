@@ -50,8 +50,7 @@ fn private_state_directory() -> Option<PathBuf> {
         Err(_) => return None,
     }
     let metadata = std::fs::symlink_metadata(&directory).ok()?;
-    // SAFETY: geteuid has no preconditions.
-    let mine = metadata.uid() == unsafe { libc::geteuid() };
+    let mine = metadata.uid() == kryptopass_process::effective_uid();
     (metadata.is_dir() && mine && metadata.permissions().mode() & 0o077 == 0).then_some(directory)
 }
 

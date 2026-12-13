@@ -1,0 +1,17 @@
+[package]
+name = "kp-process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Who a local process is: identity, executable and ancestors read from /proc"
+
+[lib]
+name = "kryptopass_process"
+
+[dependencies]
+rustix = { version = "1.1", features = ["process", "std"] }
+
+[lints]
+workspace = true

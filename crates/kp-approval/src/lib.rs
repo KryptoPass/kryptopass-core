@@ -113,8 +113,7 @@ pub fn socket_path() -> io::Result<PathBuf> {
 pub(crate) fn ensure_private_directory(path: &std::path::Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = std::fs::symlink_metadata(path)?;
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
+    let uid = kryptopass_process::effective_uid();
     if metadata.is_dir()
         && !metadata.file_type().is_symlink()
         && metadata.uid() == uid

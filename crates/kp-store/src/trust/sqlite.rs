@@ -591,7 +591,7 @@ fn validate_profile_dir(path: &Path) -> Result<(), TrustStoreError> {
     let metadata = std::fs::symlink_metadata(path).map_err(|_| TrustStoreError::InvalidProfile)?;
     if !metadata.is_dir()
         || metadata.file_type().is_symlink()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.uid() != kryptopass_process::effective_uid()
         || metadata.mode() & 0o777 != 0o700
     {
         return Err(TrustStoreError::InvalidProfile);
@@ -640,7 +640,7 @@ fn validate_database_file(path: &Path) -> Result<(), TrustStoreError> {
     };
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.uid() != kryptopass_process::effective_uid()
         || metadata.nlink() != 1
         || metadata.mode() & 0o777 != 0o600
         || metadata.len() > MAX_DATABASE_SIZE
@@ -730,7 +730,7 @@ fn validate_reset_file(path: &Path) -> Result<(), TrustStoreError> {
     };
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.uid() != kryptopass_process::effective_uid()
         || metadata.nlink() != 1
         || metadata.mode() & 0o777 != 0o600
         || metadata.len() > MAX_DATABASE_SIZE

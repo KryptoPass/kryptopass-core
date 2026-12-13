@@ -132,15 +132,10 @@ fn validate_uuid(label: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn effective_uid() -> libc::uid_t {
-    // SAFETY: geteuid takes no arguments, cannot fail and touches no memory.
-    unsafe { libc::geteuid() }
-}
-
 fn validate_directory(metadata: &std::fs::Metadata) -> Result<()> {
     ensure!(metadata.is_dir(), "browser store parent is not a directory");
     ensure!(
-        metadata.uid() == effective_uid(),
+        metadata.uid() == kryptopass_process::effective_uid(),
         "browser store parent is not owned by the effective user"
     );
     ensure!(
@@ -157,7 +152,7 @@ fn validate_file(file: &File) -> Result<()> {
         "browser store path is not a regular file"
     );
     ensure!(
-        metadata.uid() == effective_uid(),
+        metadata.uid() == kryptopass_process::effective_uid(),
         "browser store file is not owned by the effective user"
     );
     ensure!(

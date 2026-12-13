@@ -120,7 +120,7 @@ impl SystemSecretKeyStore {
             .metadata()
             .map_err(|_| SecureStoreError::InvalidProfile)?;
         if !metadata.is_file()
-            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.uid() != kryptopass_process::effective_uid()
             || metadata.nlink() != 1
             || metadata.mode() & 0o777 != 0o600
         {
@@ -205,7 +205,7 @@ fn validate_private_profile_dir(path: &std::path::Path) -> Result<(), SecureStor
     let metadata = std::fs::symlink_metadata(path).map_err(|_| SecureStoreError::InvalidProfile)?;
     if !metadata.is_dir()
         || metadata.file_type().is_symlink()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.uid() != kryptopass_process::effective_uid()
         || metadata.mode() & 0o777 != 0o700
     {
         return Err(SecureStoreError::InvalidProfile);

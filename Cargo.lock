@@ -1642,6 +1642,7 @@ dependencies = [
 name = "kp-approval"
 version = "0.1.0"
 dependencies = [
+ "kp-process",
  "libc",
  "zeroize",
 ]
@@ -1663,6 +1664,7 @@ dependencies = [
  "kp-keyring",
  "kp-memsec",
  "kp-peers",
+ "kp-process",
  "kp-search",
  "kp-store",
  "libc",
@@ -1688,6 +1690,7 @@ dependencies = [
  "crypto_box",
  "curve25519-dalek",
  "kp-memsec",
+ "kp-process",
  "libc",
  "serde",
  "serde_json",
@@ -1760,6 +1763,7 @@ dependencies = [
  "getrandom 0.3.4",
  "keyring",
  "kp-memsec",
+ "kp-process",
  "kp-store",
  "rusqlite",
  "rustix",
@@ -1790,6 +1794,7 @@ dependencies = [
  "gpgme",
  "kp-core",
  "kp-memsec",
+ "kp-process",
  "libc",
  "tempfile",
  "thiserror 2.0.21",
@@ -1878,6 +1883,7 @@ dependencies = [
  "kp-identity",
  "kp-lan",
  "kp-pairing",
+ "kp-process",
  "kp-protocol",
  "kp-store",
  "kp-sync",
@@ -1895,8 +1901,16 @@ name = "kp-pinentry"
 version = "0.1.0"
 dependencies = [
  "kp-approval",
+ "kp-process",
  "libc",
  "zeroize",
+]
+
+[[package]]
+name = "kp-process"
+version = "0.1.0"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]
@@ -1926,6 +1940,7 @@ dependencies = [
  "anyhow",
  "kp-core",
  "kp-identity",
+ "kp-process",
  "kp-sync",
  "kp-template",
  "libc",

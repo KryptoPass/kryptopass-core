@@ -202,7 +202,7 @@ fn validate_directory(directory: &Path) -> Result<(), AliasError> {
     let metadata = fs::symlink_metadata(directory).map_err(|_| AliasError::Storage)?;
     if !metadata.is_dir()
         || metadata.file_type().is_symlink()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.uid() != kryptopass_process::effective_uid()
         || metadata.mode() & 0o777 != 0o700
     {
         return Err(AliasError::Storage);

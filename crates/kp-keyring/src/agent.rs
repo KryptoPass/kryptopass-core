@@ -401,8 +401,7 @@ fn parse_keyinfo(line: &str, is_ssh: bool) -> Result<Option<KeyStatus>, AgentCac
 fn check_socket(path: &Path) -> Result<(), AgentCacheError> {
     let parent = path.parent().ok_or(AgentCacheError::UnsafeSocket)?;
     let directory = std::fs::symlink_metadata(parent).map_err(|_| AgentCacheError::Unreachable)?;
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
+    let uid = kryptopass_process::effective_uid();
     if !directory.is_dir()
         || directory.file_type().is_symlink()
         || directory.uid() != uid
@@ -442,8 +441,7 @@ fn check_peer(stream: &UnixStream) -> Result<(), AgentCacheError> {
     if result != 0 {
         return Err(AgentCacheError::Unreachable);
     }
-    // SAFETY: geteuid has no preconditions.
-    if credentials.uid != unsafe { libc::geteuid() } {
+    if credentials.uid != kryptopass_process::effective_uid() {
         return Err(AgentCacheError::UnsafeSocket);
     }
     Ok(())

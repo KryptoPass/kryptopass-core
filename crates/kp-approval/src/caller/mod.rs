@@ -9,18 +9,13 @@
 //! truncated on a UTF-8 boundary. Unknown command-line arguments are never
 //! copied: only an allowlist of flags and subcommands is interpreted.
 
-use std::collections::HashSet;
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use kryptopass_process::text::{sanitize, truncate_utf8};
+use kryptopass_process::{Ancestor, ProcSource, Procfs, ancestors, status_uid};
 
 /// Maximum number of processes walked from the requester to its ancestors.
 const MAX_DEPTH: usize = 8;
-/// Upper bound for `/proc/<pid>/status` reads.
-const MAX_STATUS_BYTES: u64 = 16 * 1024;
-/// Upper bound for `/proc/<pid>/cmdline` reads.
-const MAX_CMDLINE_BYTES: u64 = 8 * 1024;
-/// Upper bound for `/proc/<pid>/comm` and hostname reads.
-const MAX_SMALL_FILE_BYTES: u64 = 4 * 1024;
 /// Maximum bytes kept for an actor name.
 const MAX_ACTOR_BYTES: usize = 64;
 /// Maximum bytes kept for a target name.
@@ -186,113 +181,12 @@ impl CallerAction {
     }
 }
 
-/// Abstraction over `/proc` reads so every edge case is testable without the
-/// real process table or root privileges.
-trait ProcSource {
-    fn read_status(&self, pid: u32) -> io::Result<String>;
-    fn read_exe(&self, pid: u32) -> io::Result<PathBuf>;
-    fn read_comm(&self, pid: u32) -> io::Result<String>;
-    fn read_cwd(&self, pid: u32) -> io::Result<PathBuf>;
-    fn read_cmdline(&self, pid: u32) -> io::Result<Vec<u8>>;
-    /// Start time in clock ticks since boot (`/proc/<pid>/stat` field 22). A
-    /// recycled PID gets a new start time even when the UID is the same.
-    fn read_start_time(&self, pid: u32) -> io::Result<u64>;
-    fn hostname(&self) -> io::Result<String>;
-    fn current_uid(&self) -> u32;
-    /// Home directory of the user running the agent, used to avoid showing the
-    /// bare account name as a project target.
-    fn home_dir(&self) -> Option<PathBuf>;
-}
-
-/// Reads from the real `/proc` filesystem.
-struct RealProc;
-
-fn read_bounded(path: &str, limit: u64) -> io::Result<Vec<u8>> {
-    let mut file = std::fs::File::open(path)?;
-    let mut buffer = Vec::new();
-    file.by_ref().take(limit).read_to_end(&mut buffer)?;
-    Ok(buffer)
-}
-
-impl ProcSource for RealProc {
-    fn read_status(&self, pid: u32) -> io::Result<String> {
-        let bytes = read_bounded(&format!("/proc/{pid}/status"), MAX_STATUS_BYTES)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
-
-    fn read_exe(&self, pid: u32) -> io::Result<PathBuf> {
-        std::fs::read_link(format!("/proc/{pid}/exe"))
-    }
-
-    fn read_comm(&self, pid: u32) -> io::Result<String> {
-        let bytes = read_bounded(&format!("/proc/{pid}/comm"), MAX_SMALL_FILE_BYTES)?;
-        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
-    }
-
-    fn read_cwd(&self, pid: u32) -> io::Result<PathBuf> {
-        std::fs::read_link(format!("/proc/{pid}/cwd"))
-    }
-
-    fn read_cmdline(&self, pid: u32) -> io::Result<Vec<u8>> {
-        read_bounded(&format!("/proc/{pid}/cmdline"), MAX_CMDLINE_BYTES)
-    }
-
-    fn read_start_time(&self, pid: u32) -> io::Result<u64> {
-        let bytes = read_bounded(&format!("/proc/{pid}/stat"), MAX_STATUS_BYTES)?;
-        parse_start_time(&String::from_utf8_lossy(&bytes))
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
-    }
-
-    fn hostname(&self) -> io::Result<String> {
-        let bytes = read_bounded("/proc/sys/kernel/hostname", MAX_SMALL_FILE_BYTES)?;
-        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
-    }
-
-    fn current_uid(&self) -> u32 {
-        // SAFETY: geteuid has no preconditions.
-        unsafe { libc::geteuid() }
-    }
-
-    fn home_dir(&self) -> Option<PathBuf> {
-        std::env::var_os("HOME").map(PathBuf::from)
-    }
-}
-
-fn sanitize_string(input: &str) -> String {
-    input
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    *c,
-                    '\u{061C}'
-                        | '\u{200E}'
-                        | '\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                )
-        })
-        .collect()
-}
-
-/// Truncates at a UTF-8 boundary, never splitting a character.
-fn truncate_bytes(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
 fn sanitize_actor(input: &str) -> String {
-    truncate_bytes(&sanitize_string(input), MAX_ACTOR_BYTES).to_owned()
+    truncate_utf8(&sanitize(input), MAX_ACTOR_BYTES).to_owned()
 }
 
 fn sanitize_target(input: &str) -> String {
-    truncate_bytes(&sanitize_string(input), MAX_TARGET_BYTES).to_owned()
+    truncate_utf8(&sanitize(input), MAX_TARGET_BYTES).to_owned()
 }
 
 /// Derives a project name from a working directory, or `None` when the
@@ -315,42 +209,7 @@ fn is_generic_cwd<S: ProcSource>(source: &S, cwd: &Path) -> bool {
 }
 
 fn sanitize_chain_entry(input: &str) -> String {
-    truncate_bytes(&sanitize_string(input), MAX_CHAIN_ENTRY_BYTES).to_owned()
-}
-
-fn status_field(status: &str, key: &str) -> Option<u32> {
-    status.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        if name != key {
-            return None;
-        }
-        value.split_whitespace().next()?.parse::<u32>().ok()
-    })
-}
-
-/// Field 22 of `/proc/<pid>/stat`. The command name (field 2) may contain
-/// spaces and parentheses, so counting starts after the last `)`.
-fn parse_start_time(stat: &str) -> Option<u64> {
-    let (_, rest) = stat.rsplit_once(')')?;
-    // `rest` starts at field 3 (state); field 22 is 19 fields later.
-    rest.split_whitespace().nth(19)?.parse().ok()
-}
-
-fn status_uid(status: &str) -> Option<u32> {
-    status_field(status, "Uid")
-}
-
-fn status_ppid(status: &str) -> Option<u32> {
-    status_field(status, "PPid")
-}
-
-fn exe_basename(exe: &Path) -> String {
-    exe.file_name()
-        .map(|name| {
-            let name = name.to_string_lossy();
-            name.strip_suffix(" (deleted)").unwrap_or(&name).to_owned()
-        })
-        .unwrap_or_default()
+    truncate_utf8(&sanitize(input), MAX_CHAIN_ENTRY_BYTES).to_owned()
 }
 
 const ROOT_PROCESSES: &[&str] = &[
@@ -424,14 +283,9 @@ const GPG_LONG_VALUE_FLAGS: &[&str] = &[
     "attribute-fd",
 ];
 
-struct ProcEntry {
-    pid: u32,
-    binary: String,
-}
-
 /// Parses the `owner` string from gpg-agent and returns a caller context.
 pub fn inspect_owner(owner: &str) -> Option<CallerContext> {
-    inspect_owner_with(&RealProc, owner)
+    inspect_owner_with(&Procfs, owner)
 }
 
 fn inspect_owner_with<S: ProcSource>(source: &S, owner: &str) -> Option<CallerContext> {
@@ -480,36 +334,7 @@ fn inspect_owner_with<S: ProcSource>(source: &S, owner: &str) -> Option<CallerCo
     }
     let started = source.read_start_time(pid).ok()?;
 
-    let mut entries: Vec<ProcEntry> = Vec::new();
-    let mut visited: HashSet<u32> = HashSet::new();
-    visited.insert(pid);
-    let mut current = pid;
-
-    for _ in 0..MAX_DEPTH {
-        let status = match source.read_status(current) {
-            Ok(status) => status,
-            Err(_) => break,
-        };
-        match status_uid(&status) {
-            Some(entry_uid) if entry_uid == uid => {}
-            _ => break,
-        }
-
-        let binary = read_binary(source, current);
-        if binary.is_empty() || ROOT_PROCESSES.contains(&binary.as_str()) {
-            break;
-        }
-        entries.push(ProcEntry {
-            pid: current,
-            binary,
-        });
-
-        let ppid = status_ppid(&status).unwrap_or(0);
-        if ppid <= 1 || !visited.insert(ppid) {
-            break;
-        }
-        current = ppid;
-    }
+    let mut entries = ancestors(source, pid, uid, MAX_DEPTH, ROOT_PROCESSES);
 
     if entries.is_empty() {
         return None;
@@ -559,34 +384,6 @@ fn inspect_owner_with<S: ProcSource>(source: &S, owner: &str) -> Option<CallerCo
     })
 }
 
-/// Runtimes whose executable says nothing about the program they run. Such
-/// programs usually set their process title (`comm`), e.g. Claude Code runs
-/// as `node` with the title `claude`.
-const INTERPRETERS: &[&str] = &[
-    "node", "bun", "deno", "python", "python3", "ruby", "perl", "java",
-];
-
-fn read_binary<S: ProcSource>(source: &S, pid: u32) -> String {
-    match source.read_exe(pid) {
-        Ok(path) => {
-            let name = exe_basename(&path);
-            if name.is_empty() {
-                source.read_comm(pid).unwrap_or_default()
-            } else if INTERPRETERS.contains(&name.as_str()) {
-                // Keep the runtime when the title is missing or is the runtime
-                // itself (`python3` reports `python3`).
-                match source.read_comm(pid) {
-                    Ok(comm) if !comm.is_empty() && !name.starts_with(comm.as_str()) => comm,
-                    _ => name,
-                }
-            } else {
-                name
-            }
-        }
-        Err(_) => source.read_comm(pid).unwrap_or_default(),
-    }
-}
-
 /// Programs that carry out a request but never decide to make it: the actor
 /// is whoever started them.
 const TOOLS: &[&str] = &[
@@ -598,7 +395,7 @@ const TOOLS: &[&str] = &[
 /// process that is neither a tool nor a shell. In `konsole → zsh → claude →
 /// git → gpg` that is Claude Code, not the terminal. When the chain holds only
 /// tools and shells, the outermost one is reported, as before.
-fn pick_actor(chain: &[ProcEntry]) -> Option<&ProcEntry> {
+fn pick_actor(chain: &[Ancestor]) -> Option<&Ancestor> {
     chain
         .iter()
         .rev()
@@ -610,14 +407,14 @@ fn pick_actor(chain: &[ProcEntry]) -> Option<&ProcEntry> {
 }
 
 /// Drops shells that sit strictly between two relevant processes.
-fn collapse_shells(entries: &[ProcEntry]) -> Vec<ProcEntry> {
+fn collapse_shells(entries: &[Ancestor]) -> Vec<Ancestor> {
     entries
         .iter()
         .enumerate()
         .filter(|(index, entry)| {
             !(SHELLS.contains(&entry.binary.as_str()) && *index > 0 && *index + 1 < entries.len())
         })
-        .map(|(_, entry)| ProcEntry {
+        .map(|(_, entry)| Ancestor {
             pid: entry.pid,
             binary: entry.binary.clone(),
         })
@@ -643,7 +440,7 @@ fn is_ssh(binary: &str) -> bool {
     binary == "ssh"
 }
 
-fn detect_action<S: ProcSource>(chain: &[ProcEntry], source: &S) -> (CallerAction, Option<String>) {
+fn detect_action<S: ProcSource>(chain: &[Ancestor], source: &S) -> (CallerAction, Option<String>) {
     let Some(leaf) = chain.last() else {
         return (CallerAction::Unknown, None);
     };

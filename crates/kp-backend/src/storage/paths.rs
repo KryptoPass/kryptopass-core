@@ -483,8 +483,7 @@ fn open_directory(path: &Path) -> Result<fs::File> {
 fn ensure_owned_by_process(metadata: &fs::Metadata) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
 
-    // SAFETY: geteuid takes no arguments, cannot fail and touches no memory.
-    let effective_uid = unsafe { libc::geteuid() };
+    let effective_uid = kryptopass_process::effective_uid();
     if metadata.uid() != effective_uid {
         bail!("application data directory is not owned by the current user");
     }

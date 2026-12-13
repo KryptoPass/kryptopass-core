@@ -10,6 +10,7 @@ publish = false
 name = "kryptopass_browser"
 
 [dependencies]
+kp-process = { path = "../kp-process" }
 kryptopass-secure-memory = { package = "kp-memsec", path = "../kp-memsec" }
 anyhow = "1"
 base64 = "0.22"

@@ -723,8 +723,7 @@ fn wrapper_directory() -> Option<std::path::PathBuf> {
         Err(_) => return None,
     }
     let metadata = std::fs::symlink_metadata(&directory).ok()?;
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
+    let uid = kryptopass_process::effective_uid();
     if metadata.is_dir()
         && !metadata.file_type().is_symlink()
         && metadata.uid() == uid

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kp-core", "crates/kp-search", "crates/kp-keyring", "crates/kp-import", "crates/kp-browser", "crates/kp-memsec", "crates/kp-protocol", "crates/kp-transport", "crates/kp-identity", "crates/kp-pairing", "crates/kp-devices", "crates/kp-peers", "crates/kp-lan", "crates/kp-sync", "crates/kp-template", "crates/kp-generator", "crates/kp-store", "crates/kp-app", "crates/kp-pinentry", "crates/kp-approval", "crates/kp-backend", "crates/kp-keystate"]
+members = ["crates/kp-core", "crates/kp-search", "crates/kp-keyring", "crates/kp-import", "crates/kp-browser", "crates/kp-memsec", "crates/kp-protocol", "crates/kp-transport", "crates/kp-identity", "crates/kp-pairing", "crates/kp-devices", "crates/kp-peers", "crates/kp-lan", "crates/kp-sync", "crates/kp-template", "crates/kp-generator", "crates/kp-store", "crates/kp-app", "crates/kp-pinentry", "crates/kp-approval", "crates/kp-process", "crates/kp-backend", "crates/kp-keystate"]
 
 [workspace.package]
 version = "0.1.0"

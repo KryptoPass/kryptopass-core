@@ -1,6 +1,9 @@
 use super::*;
+use kryptopass_process::{exe_basename, parse_start_time};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
 
 fn status(pid: u32, ppid: u32, uid: u32) -> String {
     format!("Name:\tproc{pid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nPPid:\t{ppid}\n")
@@ -155,29 +158,29 @@ impl ProcSource for FakeProc {
 
 #[test]
 fn sanitize_removes_control_chars() {
-    assert_eq!(sanitize_string("hello\x01world"), "helloworld");
-    assert_eq!(sanitize_string("a\nb\rc\td"), "abcd");
+    assert_eq!(sanitize("hello\x01world"), "helloworld");
+    assert_eq!(sanitize("a\nb\rc\td"), "abcd");
 }
 
 #[test]
 fn sanitize_removes_bidi_chars() {
-    assert_eq!(sanitize_string("hello\u{200E}world"), "helloworld");
-    assert_eq!(sanitize_string("a\u{202E}b"), "ab");
-    assert_eq!(sanitize_string("a\u{061C}b"), "ab");
-    assert_eq!(sanitize_string("a\u{2066}b\u{2069}"), "ab");
+    assert_eq!(sanitize("hello\u{200E}world"), "helloworld");
+    assert_eq!(sanitize("a\u{202E}b"), "ab");
+    assert_eq!(sanitize("a\u{061C}b"), "ab");
+    assert_eq!(sanitize("a\u{2066}b\u{2069}"), "ab");
 }
 
 #[test]
 fn sanitize_keeps_normal_unicode() {
-    assert_eq!(sanitize_string("café"), "café");
+    assert_eq!(sanitize("café"), "café");
 }
 
 #[test]
 fn truncate_respects_utf8_boundaries() {
     let text = "aé";
-    assert_eq!(truncate_bytes(text, 2), "a");
-    assert_eq!(truncate_bytes(text, 3), "aé");
-    assert_eq!(truncate_bytes(text, 1), "a");
+    assert_eq!(truncate_utf8(text, 2), "a");
+    assert_eq!(truncate_utf8(text, 3), "aé");
+    assert_eq!(truncate_utf8(text, 1), "a");
 }
 
 #[test]

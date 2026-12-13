@@ -156,6 +156,5 @@ fn same_user(stream: &UnixStream) -> bool {
             &mut length,
         )
     };
-    // SAFETY: geteuid has no preconditions.
-    result == 0 && credentials.uid == unsafe { libc::geteuid() }
+    result == 0 && credentials.uid == kryptopass_process::effective_uid()
 }
