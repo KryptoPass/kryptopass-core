@@ -1394,6 +1394,7 @@ impl OwnerRuntime {
                                 .listener
                                 .as_ref()
                                 .map_or(0, |listener| listener.port()),
+                            internet_route: None,
                         };
                         let sync = (self.sync)(peer);
                         match host.start_device_session(devices, session, expected, options, sync) {

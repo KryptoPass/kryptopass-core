@@ -37,6 +37,7 @@ enum MessageType {
   MESSAGE_TYPE_APPROVAL_REQUEST = 30;
   MESSAGE_TYPE_APPROVAL_RESPONSE = 31;
   MESSAGE_TYPE_APPROVAL_CANCEL = 32;
+  MESSAGE_TYPE_ROUTE_ANNOUNCEMENT = 33;
 }
 
 // `payload` is the encoded message selected by `message_type`.
@@ -325,4 +326,14 @@ message ApprovalResponse {
 // Either side: the request is over (answered elsewhere, expired or withdrawn).
 message ApprovalCancel {
   bytes request_id = 1;            // 16 bytes
+}
+
+// Where the sender can be reached over the Internet: its signaling server and
+// the room it listens in for this peer. Sent once after SessionHello, on any
+// carrier (LAN included), by a device that hosts such a room; the receiver
+// saves it as the route to dial the sender later. Routing only, never trust:
+// the session that reaches the room is still authenticated with Noise.
+message RouteAnnouncement {
+  string relay_origin = 1;         // wss://host[:port], no path, query or userinfo; 8..255 bytes
+  bytes room = 2;                  // 32 bytes, not all zero
 }

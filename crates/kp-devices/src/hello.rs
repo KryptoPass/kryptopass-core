@@ -159,7 +159,7 @@ pub(crate) async fn exchange_session_hello<T: PeerTransport>(
             {
                 return Err(SessionExit::Failed(SessionFailure::HelloRejected));
             }
-            Ok(RemoteHello {
+            let remote = RemoteHello {
                 reconnect_port: hello.reconnect_port as u16,
                 sync_version: hello.sync_version,
                 sync_rounds_version: hello.sync_rounds_version,
@@ -168,7 +168,9 @@ pub(crate) async fn exchange_session_hello<T: PeerTransport>(
                 approval_version: hello.approval_version,
                 key_transfer_unavailable_reason: hello.key_transfer_unavailable_reason,
                 device_name: display_device_name(&hello.device_name),
-            })
+            };
+            announce_route(session, context.options.internet_route.as_ref()).await?;
+            Ok(remote)
         }
         (proto::MessageType::SessionClose, MessagePayload::SessionClose(close)) => {
             let Some(reason) = SessionCloseReason::from_wire(close.reason) else {
@@ -178,6 +180,28 @@ pub(crate) async fn exchange_session_hello<T: PeerTransport>(
         }
         _ => Err(SessionExit::Failed(SessionFailure::HelloRejected)),
     }
+}
+
+/// Sends this device's Internet room for the peer, if it hosts one. The peer
+/// saves it, so a device paired on the LAN can later connect from outside.
+async fn announce_route<T: PeerTransport>(
+    session: &mut EstablishedSession<T>,
+    route: Option<&AnnouncedRoute>,
+) -> Result<(), SessionExit> {
+    let Some(route) = route else {
+        tracing::info!("No Internet route to announce for this peer");
+        return Ok(());
+    };
+    let message = proto::RouteAnnouncement {
+        relay_origin: route.relay_origin.clone(),
+        room: route.room.to_vec(),
+    };
+    session
+        .send_message(proto::MessageType::RouteAnnouncement, &message)
+        .await
+        .map_err(|error| SessionExit::Failed(classify_pairing_error(error)))?;
+    tracing::info!("Internet route announced to the peer");
+    Ok(())
 }
 
 async fn wait_for_session_termination(

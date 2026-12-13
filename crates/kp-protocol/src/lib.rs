@@ -193,6 +193,7 @@ pub enum MessagePayload {
     ApprovalResponse(proto::ApprovalResponse),
     /// A request is over on one side.
     ApprovalCancel(proto::ApprovalCancel),
+    RouteAnnouncement(proto::RouteAnnouncement),
 }
 
 impl MessagePayload {
@@ -234,6 +235,7 @@ impl MessagePayload {
             Self::ApprovalRequest(message) => message.encode_to_vec(),
             Self::ApprovalResponse(message) => message.encode_to_vec(),
             Self::ApprovalCancel(message) => message.encode_to_vec(),
+            Self::RouteAnnouncement(message) => message.encode_to_vec(),
         }
     }
 }
@@ -272,6 +274,7 @@ impl fmt::Debug for MessagePayload {
             Self::ApprovalRequest(_) => "ApprovalRequest",
             Self::ApprovalResponse(_) => "ApprovalResponse",
             Self::ApprovalCancel(_) => "ApprovalCancel",
+            Self::RouteAnnouncement(_) => "RouteAnnouncement",
         };
         f.write_str(name)
     }
@@ -623,6 +626,7 @@ fn message_type_name(message_type: proto::MessageType) -> &'static str {
         Type::ApprovalRequest => "ApprovalRequest",
         Type::ApprovalResponse => "ApprovalResponse",
         Type::ApprovalCancel => "ApprovalCancel",
+        Type::RouteAnnouncement => "RouteAnnouncement",
     }
 }
 
@@ -753,6 +757,11 @@ fn decode_payload(type_value: i32, bytes: &[u8]) -> Result<MessagePayload, Proto
             proto::ApprovalCancel,
             ApprovalCancel,
             validate_approval_cancel
+        ),
+        Type::RouteAnnouncement => decode!(
+            proto::RouteAnnouncement,
+            RouteAnnouncement,
+            validate_route_announcement
         ),
     })
 }
@@ -1102,6 +1111,24 @@ fn validate_approval_response(value: &proto::ApprovalResponse) -> Result<(), Pro
 
 fn validate_approval_cancel(value: &proto::ApprovalCancel) -> Result<(), ProtocolError> {
     require_id(&value.request_id, 16, "request_id")
+}
+
+/// A bare `wss://` origin (host and optional port) and a 32-byte room. The
+/// receiver still parses the origin with its own relay rules before dialing.
+fn validate_route_announcement(value: &proto::RouteAnnouncement) -> Result<(), ProtocolError> {
+    let origin = value.relay_origin.as_str();
+    let authority = origin.strip_prefix("wss://").unwrap_or_default();
+    let valid_origin = (8..=255).contains(&origin.len())
+        && !authority.is_empty()
+        && authority.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':' | b'[' | b']')
+        });
+    if !valid_origin {
+        return Err(ProtocolError::InvalidField {
+            field: "relay_origin",
+        });
+    }
+    require_id(&value.room, 32, "room")
 }
 
 fn validate_session_ping(value: &proto::SessionPing) -> Result<(), ProtocolError> {

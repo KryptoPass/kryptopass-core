@@ -439,6 +439,12 @@ impl<T: PeerTransport> Connected<'_, T> {
             (proto::MessageType::VaultKeys, MessagePayload::VaultKeys(keys)) => {
                 self.on_vault_keys(keys)
             }
+            // This computer hosts Internet rooms and never dials one, so a
+            // peer's room is not stored yet; it is still a valid message.
+            (proto::MessageType::RouteAnnouncement, MessagePayload::RouteAnnouncement(_)) => {
+                tracing::info!("Peer announced its Internet route; not stored on this device");
+                Ok(())
+            }
             (
                 proto::MessageType::SyntheticKeyOffer
                 | proto::MessageType::SyntheticKeyChunk

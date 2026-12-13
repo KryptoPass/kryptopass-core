@@ -279,9 +279,12 @@ impl PeerHost {
         devices: kryptopass_devices::DeviceDirectory,
         session: kryptopass_pairing::EstablishedSession<HostTransport>,
         peer: PublicIdentity,
-        options: kryptopass_devices::SessionOptions,
+        mut options: kryptopass_devices::SessionOptions,
         sync: Option<kryptopass_devices::SyncSessionBinding>,
     ) -> Result<kryptopass_devices::SessionHandle, PeerError> {
+        if options.internet_route.is_none() {
+            options.internet_route = self.announced_route(peer.device_id);
+        }
         kryptopass_devices::start_session_with_extensions(
             devices,
             session,
@@ -292,6 +295,62 @@ impl PeerHost {
             cfg!(debug_assertions),
         )
         .map_err(|_| PeerError::Session)
+    }
+
+    /// The Internet room this computer listens in for `peer` on the saved
+    /// signaling server. A peer paired on the LAN gets a fresh room here, so
+    /// the route reaches it in its first session; the relay workers pick the
+    /// saved route up on their next refresh. A route on another server is
+    /// replaced. Failures only skip the announcement.
+    fn announced_route(&self, peer: DeviceId) -> Option<kryptopass_devices::AnnouncedRoute> {
+        let relay_origin = match self.network_privacy_settings() {
+            Ok(settings) => settings.server.relay_origin(),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "Internet route not announced: network settings unreadable"
+                );
+                return None;
+            }
+        };
+        let saved = self
+            .internet_routes()
+            .ok()
+            .and_then(|routes| routes.get(&peer).cloned())
+            .filter(|route| route.relay_origin() == relay_origin.as_str());
+        let route = match saved {
+            Some(route) => {
+                tracing::info!("Internet route for the peer reused");
+                route
+            }
+            None => {
+                let mut room = [0_u8; 32];
+                if getrandom::fill(&mut room).is_err() {
+                    tracing::warn!("Internet route not announced: no randomness for a room");
+                    return None;
+                }
+                let route = match RelayRoute::new(relay_origin.as_str(), room) {
+                    Ok(route) => route,
+                    Err(error) => {
+                        tracing::warn!(?error, "Internet route not announced: invalid server");
+                        return None;
+                    }
+                };
+                if let Err(error) = self.set_internet_route(peer, &route) {
+                    tracing::warn!(
+                        ?error,
+                        "Internet route not announced: it could not be saved"
+                    );
+                    return None;
+                }
+                tracing::info!("Internet route for the peer created on the saved server");
+                route
+            }
+        };
+        Some(kryptopass_devices::AnnouncedRoute {
+            relay_origin: route.relay_origin().to_owned(),
+            room: route.room(),
+        })
     }
 
     /// Trust for Sync sessions: this device, the authorized peers, and the

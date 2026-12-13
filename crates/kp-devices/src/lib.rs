@@ -96,11 +96,21 @@ const SYNC_WORKER_INPUT_CAPACITY: usize = 4;
 const SYNC_WORKER_OUTPUT_CAPACITY: usize = 2;
 
 /// Options advertised when a pairing outcome becomes an active session.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionOptions {
     /// Local LAN resume port carried inside the authenticated session hello;
     /// zero means that this endpoint does not accept LAN resume connections.
     pub reconnect_port: u16,
+    /// The Internet room this device listens in for the peer, sent once after
+    /// the hello on any carrier so the peer can dial it later.
+    pub internet_route: Option<AnnouncedRoute>,
+}
+
+/// A signaling server origin (`wss://host`) and the room in it. Routing only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnouncedRoute {
+    pub relay_origin: String,
+    pub room: [u8; 32],
 }
 
 /// Explicit opt-in binding of a Sync store, a trust source and the keys this
