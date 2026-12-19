@@ -84,8 +84,9 @@ pub fn start_session_with_options_and_sync<T: PeerTransport + 'static>(
     )
 }
 
-/// Starts the unique owner with explicit optional extensions. Production callers
-/// keep synthetic provisioning disabled; laboratory callers opt in locally.
+/// Starts the unique owner with explicit optional extensions. `synthetic_key_transfer`
+/// offers the OpenPGP key transfer to the peer; it is an app feature in every
+/// build, and each transfer still needs local confirmation on both sides.
 pub fn start_session_with_extensions<T: PeerTransport + 'static>(
     directory: DeviceDirectory,
     session: EstablishedSession<T>,
@@ -115,7 +116,6 @@ fn start_session_internal<T: PeerTransport + 'static>(
     sync_binding: Option<SyncSessionBinding>,
     synthetic_key_transfer: bool,
 ) -> Result<SessionHandle, DeviceDirectoryError> {
-    let synthetic_key_transfer = synthetic_key_transfer && cfg!(debug_assertions);
     if sync_binding.as_ref().is_some_and(|binding| {
         binding.keys.is_empty() || binding.keys.len() > kryptopass_sync::SYNC_MAX_RECIPIENTS
     }) {

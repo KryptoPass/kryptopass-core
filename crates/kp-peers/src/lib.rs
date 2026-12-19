@@ -325,7 +325,7 @@ impl PeerHost {
             peer,
             options,
             sync,
-            cfg!(debug_assertions),
+            true,
         )
         .map_err(|_| PeerError::Session)
     }
