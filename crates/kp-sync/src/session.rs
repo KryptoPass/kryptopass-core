@@ -1412,7 +1412,7 @@ impl SyncSession {
                     }
                     let author = self.verified_author(deletion.author)?;
                     deletion
-                        .verify(&author)
+                        .verify_known(author.as_ref())
                         .map_err(|_| SyncSessionError::Storage)?;
                     let size = OBJECT_OVERHEAD;
                     if !fits(estimated_bytes, size, items.is_empty())? {
@@ -1439,7 +1439,7 @@ impl SyncSession {
                     }
                     let author = self.verified_author(version.author)?;
                     version
-                        .verify(&author)
+                        .verify_known(author.as_ref())
                         .map_err(|_| SyncSessionError::Storage)?;
                     // A blob a parent already names is with the receiver, or
                     // travels with that parent earlier in this round.
@@ -1530,15 +1530,16 @@ impl SyncSession {
     }
 
     /// The identity of a stored object's author, to recheck its signature
-    /// before serving it. History signed by a device forgotten since then
-    /// stays servable; only receiving requires a currently trusted author.
-    fn verified_author(&self, author: DeviceId) -> Result<PublicIdentity, SyncSessionError> {
-        let identity = self
-            .trust
-            .lookup_history(author)
-            .map_err(map_sync_error)?
-            .ok_or(SyncSessionError::UnknownAuthor)?;
-        if identity.device_id != author || identity.validate().is_err() {
+    /// before serving it; `None` when this device never knew the author (it
+    /// received the object from another device). Either way it is served.
+    fn verified_author(
+        &self,
+        author: DeviceId,
+    ) -> Result<Option<PublicIdentity>, SyncSessionError> {
+        let identity = self.trust.lookup_history(author).map_err(map_sync_error)?;
+        if let Some(identity) = identity
+            && (identity.device_id != author || identity.validate().is_err())
+        {
             return Err(SyncSessionError::Protocol);
         }
         Ok(identity)
@@ -1687,14 +1688,7 @@ impl SyncSession {
         author_device_ids: &[DeviceId],
     ) -> Result<(), SyncSessionError> {
         for author_device_id in author_device_ids {
-            let author = self
-                .trust
-                .lookup_history(*author_device_id)
-                .map_err(map_sync_error)?
-                .ok_or(SyncSessionError::UnknownAuthor)?;
-            if author.device_id != *author_device_id || author.validate().is_err() {
-                return Err(SyncSessionError::Protocol);
-            }
+            self.verified_author(*author_device_id)?;
         }
         Ok(())
     }

@@ -105,22 +105,33 @@ pub struct ApplyPlan {
     pub skipped: usize,
 }
 
-/// Checks a received batch without touching storage: fields, that every
-/// author is trusted and signed its object, that no id repeats with
-/// different bytes, and that every blob matches a hash a version names.
+/// Checks a received batch without touching storage: fields, the signature
+/// of every object whose author this device knows (trusted or forgotten), that
+/// no id repeats with different bytes, and that every blob matches a hash a
+/// version names. An unknown author is not a reason to refuse: the batch comes
+/// from a trusted device, and the content is protected by its encryption.
 pub fn verify_batch(batch: &Batch, trust: &dyn TrustSource) -> Result<(), SyncError> {
     let mut authors = HashMap::new();
     let mut check_author = |author: DeviceId| -> Result<_, SyncError> {
         if let Some(identity) = authors.get(&author) {
             return Ok(*identity);
         }
-        let identity = trust.lookup(author)?.ok_or(SyncError::UnknownAuthor)?;
+        let identity = trust.lookup_history(author)?;
+        if identity.is_none() {
+            tracing::info!(
+                author = %author.as_bytes()[..4]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>(),
+                "sync object from an author unknown here; signature not checked"
+            );
+        }
         authors.insert(author, identity);
         Ok(identity)
     };
     let mut records = HashSet::new();
     for deletion in &batch.deletions {
-        deletion.verify(&check_author(deletion.author)?)?;
+        deletion.verify_known(check_author(deletion.author)?.as_ref())?;
         if !records.insert(deletion.record_id) {
             return Err(SyncError::Collision);
         }
@@ -128,7 +139,7 @@ pub fn verify_batch(batch: &Batch, trust: &dyn TrustSource) -> Result<(), SyncEr
     let mut versions = HashSet::new();
     let mut named = HashSet::new();
     for version in &batch.versions {
-        version.verify(&check_author(version.author)?)?;
+        version.verify_known(check_author(version.author)?.as_ref())?;
         if !versions.insert(version.version_id) || records.contains(&version.record_id) {
             return Err(SyncError::Collision);
         }

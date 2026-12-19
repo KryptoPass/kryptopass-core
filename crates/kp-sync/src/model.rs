@@ -174,6 +174,17 @@ impl Version {
         Ok(version)
     }
 
+    /// Checks the fields, and the signature when the author's keys are known.
+    /// The author only orders history for Sync: what protects the content is
+    /// its OpenPGP encryption, and the batch arrives over an authenticated
+    /// session with a trusted device.
+    pub fn verify_known(&self, author: Option<&PublicIdentity>) -> Result<(), SyncError> {
+        match author {
+            Some(author) => self.verify(author),
+            None => self.validate(),
+        }
+    }
+
     /// Checks the fields and that `author` signed them.
     pub fn verify(&self, author: &PublicIdentity) -> Result<(), SyncError> {
         if author.validate().is_err() || author.device_id != self.author {
@@ -302,6 +313,14 @@ impl Deletion {
         };
         deletion.signature = author.sign(&deletion.canonical_bytes()?);
         Ok(deletion)
+    }
+
+    /// Like [`Version::verify_known`].
+    pub fn verify_known(&self, author: Option<&PublicIdentity>) -> Result<(), SyncError> {
+        match author {
+            Some(author) => self.verify(author),
+            None => self.validate(),
+        }
     }
 
     pub fn verify(&self, author: &PublicIdentity) -> Result<(), SyncError> {
