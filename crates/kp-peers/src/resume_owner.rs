@@ -40,6 +40,8 @@ const LISTENER_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const MDNS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 const SNAPSHOT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const PENDING_ATTEMPT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// Pause after an accept error, so a failing listener cannot spin the owner.
+const ACCEPT_ERROR_PAUSE: Duration = Duration::from_millis(250);
 const SESSION_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Ready profile handles needed by the UI and outgoing pairing controller.
@@ -598,7 +600,25 @@ async fn run_owner(
             }
             state.start_attempt(attempt, &policy, AttemptSide::Accepted);
         } else if let Some(Err(error)) = accepted_result {
+            let policy_changed = matches!(error, kryptopass_lan::LanError::NetworkPolicy);
+            tracing::info!(
+                reason = ?error,
+                policy_changed,
+                "LAN resume accept ended without an attempt"
+            );
             state.record_failed_selector(error, &policy, &last_selector);
+            if policy_changed {
+                // The listener's guard no longer matches the routes, so every
+                // later accept would fail at once. Rebind with a fresh guard.
+                state
+                    .reconfigure_network(&snapshots, &policy, &last_selector)
+                    .await;
+            } else {
+                // An accept can fail without awaiting (EMFILE and the like).
+                // On a current-thread runtime that loop would starve the
+                // timers and every other task, so always pause.
+                tokio::time::sleep(ACCEPT_ERROR_PAUSE).await;
+            }
         }
     }
 
