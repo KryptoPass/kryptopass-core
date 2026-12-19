@@ -586,6 +586,35 @@ impl PeerHost {
         DeviceIdentity::load_existing(&keys).map_err(|_| PeerError::KeyStore)
     }
 
+    /// The devices paired with this profile and their local names (empty when
+    /// the user gave none), to say where a version was edited. Reads the trust
+    /// database and the aliases only, never the keyring; `local` is this
+    /// device's id, which the caller already holds.
+    pub fn paired_device_names(
+        directory: &Path,
+        local: DeviceId,
+    ) -> Result<std::collections::BTreeMap<DeviceId, String>, PeerError> {
+        let peers = SqliteTrustStore::open_existing(directory, local)
+            .map_err(|_| PeerError::Profile)?
+            .list_trusted_peers()
+            .map_err(|_| PeerError::Profile)?;
+        let aliases =
+            kryptopass_store::aliases::read(directory, local, &peers).unwrap_or_else(|error| {
+                tracing::warn!(
+                    ?error,
+                    "device names unavailable; paired devices stay unnamed"
+                );
+                std::collections::BTreeMap::new()
+            });
+        Ok(peers
+            .into_iter()
+            .map(|peer| {
+                let name = aliases.get(&peer.device_id).cloned().unwrap_or_default();
+                (peer.device_id, name)
+            })
+            .collect())
+    }
+
     /// Reports whether an explicit first pairing is needed without reading keys
     /// or changing the reset marker. Invalid files and directories remain errors.
     pub fn system_profile_needs_pairing(directory: &Path) -> Result<bool, PeerError> {
