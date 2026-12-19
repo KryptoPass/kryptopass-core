@@ -8,6 +8,7 @@
 
 pub mod app_info;
 pub mod backup;
+pub mod bus_vault;
 pub mod i18n;
 pub mod import;
 pub mod infrastructure;

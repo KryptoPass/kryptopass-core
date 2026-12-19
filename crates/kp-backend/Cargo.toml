@@ -21,6 +21,7 @@ kryptopass-import = { package = "kp-import", path = "../kp-import" }
 kryptopass-secure-memory = { package = "kp-memsec", path = "../kp-memsec" }
 kryptopass-browser = { package = "kp-browser", path = "../kp-browser" }
 kryptopass-approval = { package = "kp-approval", path = "../kp-approval" }
+kryptopass-bus = { package = "kp-bus", path = "../kp-bus" }
 kryptopass-identity = { package = "kp-identity", path = "../kp-identity" }
 kryptopass-devices = { package = "kp-devices", path = "../kp-devices" }
 kryptopass-peers = { package = "kp-peers", path = "../kp-peers" }

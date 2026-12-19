@@ -4,12 +4,20 @@
 //! `kryptopassd`); every other program asks it. The design, with the access
 //! level of each method, is in `kryptopass-desktop/docs/plan-api-dbus.md`.
 //!
-//! This crate knows nothing about the UI. The owner passes a [`Host`] that
-//! receives the [`Action`]s, and pushes its state with [`Service::set_locked`]
-//! and [`Service::set_devices`]. Phase 1 serves `Session`, `Window` and
-//! `Devices` (levels 0 and 1, no vault data); `Items` and `Approvals` follow.
+//! This crate knows nothing about the UI or the store. The owner passes a
+//! [`Host`] (its UI) and a [`Vault`] (read access), pushes its state with
+//! [`Service::set_locked`] and [`Service::set_devices`], and answers the
+//! approvals with [`Service::answer`].
 
-use std::sync::{Arc, Mutex, PoisonError};
+mod caller;
+mod items;
+mod policy;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use zeroize::Zeroizing;
 
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{DeserializeDict, SerializeDict, Type};
@@ -34,6 +42,10 @@ pub enum Action {
     Lock,
     RequestUnlock,
     SyncNow(String),
+    /// An approval appeared or ended; the owner shows the oldest one.
+    ApprovalsChanged,
+    /// `Approvals.Show(id)`: bring that approval to the front.
+    ShowApproval(String),
 }
 
 impl Action {
@@ -48,13 +60,15 @@ impl Action {
             Action::Lock => "lock",
             Action::RequestUnlock => "requestUnlock",
             Action::SyncNow(_) => "syncNow",
+            Action::ApprovalsChanged => "approvalsChanged",
+            Action::ShowApproval(_) => "showApproval",
         }
     }
 
     /// The text argument, if the action has one.
     pub fn argument(&self) -> &str {
         match self {
-            Action::Search(text) | Action::SyncNow(text) => text,
+            Action::Search(text) | Action::SyncNow(text) | Action::ShowApproval(text) => text,
             _ => "",
         }
     }
@@ -64,6 +78,94 @@ impl Action {
 /// to its UI thread and return at once.
 pub trait Host: Send + Sync + 'static {
     fn dispatch(&self, action: Action);
+    /// Puts an approved secret on the owner's clipboard, which clears it on
+    /// its own timer. Called from the bus thread.
+    fn copy_secret(&self, value: Zeroizing<String>);
+}
+
+/// Read access to the open vault. Called on a blocking thread.
+pub trait Vault: Send + Sync + 'static {
+    /// Items whose title or indexed fields match `query`; an empty query
+    /// lists everything. At most `limit`.
+    fn search(&self, query: &str, limit: usize) -> Result<Vec<Item>, VaultError>;
+    fn get(&self, id: &str) -> Result<Item, VaultError>;
+    /// One field of one item: `password`, `username` or `totp` (the current
+    /// code).
+    fn secret(&self, id: &str, field: &str) -> Result<Zeroizing<String>, VaultError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultError {
+    Locked,
+    NotFound,
+    Unavailable,
+}
+
+impl From<VaultError> for Error {
+    fn from(error: VaultError) -> Self {
+        match error {
+            VaultError::Locked => Error::Locked("vault".into()),
+            VaultError::NotFound => Error::NotFound("item".into()),
+            VaultError::Unavailable => Error::Busy("vault".into()),
+        }
+    }
+}
+
+/// An item summary for `Items.Search` and `Items.Get`; never a secret.
+#[derive(Debug, Clone, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
+#[zvariant(signature = "dict")]
+pub struct Item {
+    /// UUID.
+    pub id: String,
+    /// The item's template, such as `login`.
+    pub kind: String,
+    pub title: String,
+    /// Username or email; empty if none.
+    pub user: String,
+    /// Host of the first web address; empty if none.
+    pub domain: String,
+    /// Folder path, `Work/Banks`; empty at the top.
+    pub folder: String,
+    /// Fields `Copy` and `Read` can deliver: `password`, `username`, `totp`.
+    pub fields: Vec<String>,
+}
+
+/// A request waiting for the user in the owner's window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
+#[zvariant(signature = "dict")]
+pub struct Approval {
+    pub id: String,
+    /// `read` (search the vault) | `secret` (one field of one item).
+    pub kind: String,
+    /// Real executable of the caller.
+    pub program: String,
+    /// Item title; empty for `read`.
+    pub item: String,
+    /// Field asked for; empty for `read`.
+    pub field: String,
+    /// Unix seconds.
+    pub since: i64,
+}
+
+/// The user's answer to an [`Approval`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Deny,
+    /// `read`: this program may search the vault from now on.
+    AllowReader,
+    /// `secret`: this item, for this program, until the vault locks.
+    AllowItem,
+    /// `secret`: every item, for this program, until the vault locks.
+    AllowProgram,
+}
+
+/// Fixed choices of the owner.
+#[derive(Debug, Clone, Default)]
+pub struct Config {
+    /// Programs with level 2 without asking (KRunner runner, `kp`).
+    pub trusted: Vec<PathBuf>,
+    /// Where level-2 grants are kept between runs.
+    pub grants_path: Option<PathBuf>,
 }
 
 /// One trusted device, as `Devices.List` returns it (`a{sv}` per device, so
@@ -101,15 +203,46 @@ pub enum Error {
 }
 
 /// State shared by the interfaces and the owner.
-struct Shared {
+pub(crate) struct Shared {
     host: Arc<dyn Host>,
+    vault: Arc<dyn Vault>,
+    locked: AtomicBool,
     devices: Mutex<Vec<Device>>,
+    policy: Mutex<policy::Policy>,
+    connection: OnceLock<zbus::Connection>,
 }
 
 impl Shared {
     fn dispatch(&self, action: Action) {
         tracing::info!(phase = "bus", action = action.name(), "bus action");
         self.host.dispatch(action);
+    }
+
+    fn policy(&self) -> MutexGuard<'_, policy::Policy> {
+        self.policy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::Acquire)
+    }
+
+    /// Tells the UI and the bus that the pending list changed.
+    async fn approvals_changed(&self) {
+        self.host.dispatch(Action::ApprovalsChanged);
+        let Some(connection) = self.connection.get() else {
+            return;
+        };
+        let result = async {
+            let interface = connection
+                .object_server()
+                .interface::<_, items::Approvals>(OBJECT_PATH)
+                .await?;
+            items::Approvals::changed(interface.signal_emitter()).await
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(phase = "bus", %error, "approvals change not signalled");
+        }
     }
 }
 
@@ -223,10 +356,19 @@ pub struct Service {
 impl Service {
     /// Exports the interfaces and takes `org.kryptopass.Vault`. Fails if
     /// another process already owns it: there is one vault owner.
-    pub fn start(host: Arc<dyn Host>, locked: bool) -> zbus::Result<Self> {
+    pub fn start(
+        host: Arc<dyn Host>,
+        vault: Arc<dyn Vault>,
+        config: Config,
+        locked: bool,
+    ) -> zbus::Result<Self> {
         let shared = Arc::new(Shared {
             host,
+            vault,
+            policy: Mutex::new(policy::Policy::new(config.trusted, config.grants_path)),
+            locked: AtomicBool::new(locked),
             devices: Mutex::new(Vec::new()),
+            connection: OnceLock::new(),
         });
         let connection = zbus::blocking::connection::Builder::session()?
             .serve_at(
@@ -248,14 +390,40 @@ impl Service {
                     shared: shared.clone(),
                 },
             )?
+            .serve_at(
+                OBJECT_PATH,
+                items::Items {
+                    shared: shared.clone(),
+                },
+            )?
+            .serve_at(
+                OBJECT_PATH,
+                items::Approvals {
+                    shared: shared.clone(),
+                },
+            )?
             .name(BUS_NAME)?
             .build()?;
+        let _ = shared.connection.set(connection.inner().clone());
         tracing::info!(phase = "bus", name = BUS_NAME, "vault bus started");
         Ok(Self { connection, shared })
     }
 
     /// Publishes the lock state; emits `PropertiesChanged` when it changes.
     pub fn set_locked(&self, locked: bool) {
+        let was_locked = self.shared.locked.swap(locked, Ordering::AcqRel);
+        if locked && !was_locked {
+            let had_pending = {
+                let mut policy = self.shared.policy();
+                let had = !policy.pending.is_empty();
+                policy.lock();
+                had
+            };
+            tracing::info!(phase = "bus", had_pending, "bus grants cleared on lock");
+            if had_pending {
+                zbus::block_on(self.shared.approvals_changed());
+            }
+        }
         let result = (|| -> zbus::Result<bool> {
             let interface = self
                 .connection
@@ -320,5 +488,30 @@ impl Service {
             ),
             Err(error) => tracing::warn!(phase = "bus", %error, "bus devices not published"),
         }
+    }
+
+    /// Approvals waiting for the user, oldest first.
+    pub fn pending(&self) -> Vec<Approval> {
+        let policy = self.shared.policy();
+        let mut list: Vec<Approval> = policy
+            .pending
+            .values()
+            .map(|pending| pending.approval.clone())
+            .collect();
+        list.sort_by_key(|approval| approval.id.parse::<u64>().unwrap_or(u64::MAX));
+        list
+    }
+
+    /// The user's answer, from the owner's window. False if it was no
+    /// longer waiting.
+    pub fn answer(&self, id: &str, answer: Answer) -> bool {
+        let pending = self.shared.policy().pending.remove(id);
+        let Some(pending) = pending else {
+            return false;
+        };
+        tracing::info!(phase = "bus", id, ?answer, kind = %pending.approval.kind, "approval answered");
+        let _ = pending.reply.try_send(answer);
+        zbus::block_on(self.shared.approvals_changed());
+        true
     }
 }
