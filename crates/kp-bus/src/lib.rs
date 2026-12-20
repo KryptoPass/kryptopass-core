@@ -139,6 +139,10 @@ pub struct Approval {
     pub kind: String,
     /// Real executable of the caller.
     pub program: String,
+    /// Friendly name of the caller for the approval UI.
+    pub program_name: String,
+    /// The caller is one of KryptoPass's own helpers.
+    pub program_own: bool,
     /// Item title; empty for `read`.
     pub item: String,
     /// Field asked for; empty for `read`.
@@ -159,11 +163,21 @@ pub enum Answer {
     AllowProgram,
 }
 
+/// One of KryptoPass's own helpers: its exact executable and how to call it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnProgram {
+    pub path: PathBuf,
+    pub name: String,
+}
+
 /// Fixed choices of the owner.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     /// Programs with level 2 without asking (KRunner runner, `kp`).
     pub trusted: Vec<PathBuf>,
+    /// KryptoPass helpers and their user-facing names; their path is not
+    /// shown in the approval window.
+    pub own_programs: Vec<OwnProgram>,
     /// Where level-2 grants are kept between runs.
     pub grants_path: Option<PathBuf>,
 }
@@ -206,6 +220,7 @@ pub enum Error {
 pub(crate) struct Shared {
     host: Arc<dyn Host>,
     vault: Arc<dyn Vault>,
+    own_programs: Vec<OwnProgram>,
     locked: AtomicBool,
     devices: Mutex<Vec<Device>>,
     policy: Mutex<policy::Policy>,
@@ -220,6 +235,14 @@ impl Shared {
 
     fn policy(&self) -> MutexGuard<'_, policy::Policy> {
         self.policy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The configured name of one of KryptoPass's own helpers, by exact path.
+    pub(crate) fn own_program_name(&self, program: &std::path::Path) -> Option<&str> {
+        self.own_programs
+            .iter()
+            .find(|known| known.path == program)
+            .map(|known| known.name.as_str())
     }
 
     fn is_locked(&self) -> bool {
@@ -362,10 +385,16 @@ impl Service {
         config: Config,
         locked: bool,
     ) -> zbus::Result<Self> {
+        let Config {
+            trusted,
+            own_programs,
+            grants_path,
+        } = config;
         let shared = Arc::new(Shared {
             host,
             vault,
-            policy: Mutex::new(policy::Policy::new(config.trusted, config.grants_path)),
+            own_programs,
+            policy: Mutex::new(policy::Policy::new(trusted, grants_path)),
             locked: AtomicBool::new(locked),
             devices: Mutex::new(Vec::new()),
             connection: OnceLock::new(),

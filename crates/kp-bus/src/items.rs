@@ -4,6 +4,9 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kryptopass_process::desktop_entry::XdgApps;
+use kryptopass_process::program::identify_program;
+use kryptopass_process::{Procfs, exe_basename};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 
@@ -195,6 +198,13 @@ impl Shared {
         field: &str,
     ) -> Result<Answer, Error> {
         let (reply, answer) = async_channel::bounded(1);
+        let (program_name, program_own) = match self.own_program_name(caller.program()) {
+            Some(name) => (name.to_owned(), true),
+            None => (
+                external_program_name(caller.pid(), caller.program()).await,
+                false,
+            ),
+        };
         let id = {
             let mut policy = self.policy();
             if policy.pending.len() >= MAX_PENDING {
@@ -205,6 +215,8 @@ impl Shared {
                 id: id.clone(),
                 kind: kind.to_owned(),
                 program: caller.program().to_string_lossy().into_owned(),
+                program_name,
+                program_own,
                 item: item.to_owned(),
                 field: field.to_owned(),
                 since: now(),
@@ -232,6 +244,21 @@ impl Shared {
         }
         Ok(answer)
     }
+}
+
+/// A readable name for a program that is not one of KryptoPass's helpers:
+/// its desktop entry name or another identity from `kp-process`, falling back
+/// to its executable's file name.
+async fn external_program_name(pid: u32, program: &std::path::Path) -> String {
+    let fallback = program.to_path_buf();
+    blocking::unblock(move || {
+        let catalog = XdgApps::from_env();
+        identify_program(&Procfs, &catalog, pid)
+            .map(|identity| identity.display_name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| exe_basename(&fallback))
+    })
+    .await
 }
 
 fn check_item_id(id: &str) -> Result<(), Error> {

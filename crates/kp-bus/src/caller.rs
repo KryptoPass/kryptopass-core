@@ -45,6 +45,10 @@ impl Caller {
         &self.identity.exe
     }
 
+    pub(crate) fn pid(&self) -> u32 {
+        self.identity.pid
+    }
+
     /// Before handing anything over: the same connection still belongs to the
     /// same process, so a recycled PID cannot receive it.
     pub(crate) async fn still_same(&self, connection: &zbus::Connection) -> bool {
