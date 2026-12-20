@@ -28,6 +28,7 @@
 //! installed, texts come out in English.
 
 mod catalog;
+mod kuit;
 mod plural;
 
 use std::borrow::Cow;
@@ -201,12 +202,18 @@ impl Message {
         self.arguments.iter().find_map(Argument::count)
     }
 
-    /// The English source with its arguments, as shown without a translation.
-    pub fn source(&self) -> String {
-        let template = match (&self.plural, self.count()) {
+    /// The English source template for the number of arguments (the plural
+    /// form when the first integer is not 1), before arguments are filled.
+    pub(crate) fn template(&self) -> &str {
+        match (&self.plural, self.count()) {
             (Some(plural), Some(count)) if count != 1 => plural.as_ref(),
             _ => self.text.as_ref(),
-        };
+        }
+    }
+
+    /// The English source with its arguments, as shown without a translation.
+    pub fn source(&self) -> String {
+        let template = self.template();
         self.fill(template)
     }
 
@@ -349,3 +356,7 @@ macro_rules! i18ncp {
             .arg($count)$(.arg($argument))*.translate()
     };
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

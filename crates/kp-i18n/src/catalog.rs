@@ -10,6 +10,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
+use crate::kuit::plain;
 use crate::plural::Plural;
 use crate::{Message, Translator};
 
@@ -126,7 +127,7 @@ impl Translator for GettextCatalog {
             None => message.text().to_owned(),
         };
         let Some(forms) = loaded.messages.get(&key) else {
-            return message.source();
+            return message.fill(&plain(message.template()));
         };
         let index = match (message.plural_text(), message.count()) {
             (Some(_), Some(count)) => loaded
@@ -141,8 +142,8 @@ impl Translator for GettextCatalog {
             .and_then(|index| forms.get(index))
             .filter(|form| !form.is_empty());
         match form {
-            Some(form) => message.fill(form),
-            None => message.source(),
+            Some(form) => message.fill(&plain(form)),
+            None => message.fill(&plain(message.template())),
         }
     }
 
@@ -295,3 +296,7 @@ fn natural_date(year: i32, month: u32, day: u32) -> String {
         _ => iso,
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
