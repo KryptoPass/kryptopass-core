@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::fallback::Event;
 use crate::log;
-use crate::proxy::Prompt;
+use crate::prompt::Prompt;
 
 /// How long the app (and later the phone) has to answer before the local
 /// dialog opens. A person has to read and decide within it.

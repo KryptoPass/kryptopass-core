@@ -4,13 +4,16 @@
 //! The flow is logged without secrets. See `docs/aprobacion-desde-telefono.md`.
 
 mod assuan;
+mod dialog;
 mod fallback;
 mod i18n;
 mod key_summary;
 mod locate;
 mod log;
+mod prompt;
 mod proxy;
 mod purpose;
+mod relay;
 mod remote;
 
 use std::io::BufWriter;
