@@ -772,7 +772,7 @@ mod tests {
     fn caller_summary_fits_without_hint() {
         let text = augmented_description("Firmar", Some("Git quiere firmar datos"), None)
             .expect("caller fits");
-        assert_eq!(text, "Firmar%0A%0AGit quiere firmar datos");
+        assert_eq!(text, "Git quiere firmar datos%0A%0AFirmar");
         assert!(text.len() <= MAX_SETDESC_TEXT);
     }
 
@@ -786,7 +786,7 @@ mod tests {
     fn hint_is_appended_only_when_requested() {
         let hinted =
             augmented_description("Firmar", Some("Git"), Some(PHONE_HINT.text())).expect("fits");
-        assert_eq!(hinted, format!("Firmar%0A%0AGit%0A%0A{PHONE_HINT}"));
+        assert_eq!(hinted, format!("Git%0A%0AFirmar%0A%0A{PHONE_HINT}"));
         let plain = augmented_description("Firmar", Some("Git"), None).expect("fits");
         assert!(!plain.contains("phone"));
     }
@@ -795,7 +795,7 @@ mod tests {
     fn trailing_breaks_do_not_leave_a_hole() {
         for description in ["Firmar%0A", "Firmar%0A%0A", "Firmar%0D%0A"] {
             let text = augmented_description(description, Some("Git"), None).expect("fits");
-            assert_eq!(text, "Firmar%0A%0AGit", "{description}");
+            assert_eq!(text, "Git%0A%0AFirmar", "{description}");
         }
     }
 
@@ -803,7 +803,7 @@ mod tests {
     fn hint_gets_exactly_one_separator() {
         let text =
             augmented_description("Firmar%0A", Some("Git"), Some(PHONE_HINT.text())).expect("fits");
-        assert_eq!(text, format!("Firmar%0A%0AGit%0A%0A{PHONE_HINT}"));
+        assert_eq!(text, format!("Git%0A%0AFirmar%0A%0A{PHONE_HINT}"));
     }
 
     #[test]

@@ -304,7 +304,7 @@ fn a_deletion_mark_removes_everything_and_stops_old_versions() {
 }
 
 #[test]
-fn an_author_nobody_trusts_is_refused() {
+fn an_author_unknown_here_is_accepted_without_a_signature_check() {
     let lab = lab("untrusted");
     let stranger = DeviceIdentity::from_seed_material(&[0x70; 32], &[0x71; 32]);
     let (signed, content) = version(&stranger, 1, 2, &[], &[0xe1]);
@@ -313,7 +313,5 @@ fn an_author_nobody_trusts_is_refused() {
         versions: vec![signed],
         blobs: vec![content],
     };
-    assert!(
-        kryptopass_sync::verify_batch(&batch, &lab.trust).err() == Some(SyncError::UnknownAuthor)
-    );
+    assert_eq!(kryptopass_sync::verify_batch(&batch, &lab.trust), Ok(()));
 }

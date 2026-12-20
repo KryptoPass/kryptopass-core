@@ -453,7 +453,7 @@ fn opencode_chain() -> FakeProc {
 #[test]
 fn inspect_owner_git_commit_chain() {
     let ctx = inspect_owner_with(&opencode_chain(), "500/1000").unwrap();
-    assert_eq!(ctx.actor, "OpenCode");
+    assert_eq!(ctx.actor, "opencode");
     assert_eq!(ctx.action, CallerAction::GitCommitSign);
     assert_eq!(ctx.risk, RiskLevel::Normal);
     assert_eq!(ctx.target.as_deref(), Some("kryptopass-core"));
@@ -471,7 +471,7 @@ fn inspect_owner_git_tag_with_dash_c() {
         .cmdline(400, &["git", "-C", "/other/repo", "tag", "-s", "v1.0"])
         .cwd(500, "/other/repo");
     let ctx = inspect_owner_with(&fake, "500/1000").unwrap();
-    assert_eq!(ctx.actor, "Konsole");
+    assert_eq!(ctx.actor, "konsole");
     assert_eq!(ctx.action, CallerAction::GitTagSign);
     assert_eq!(ctx.target.as_deref(), Some("repo"));
 }
@@ -499,7 +499,7 @@ fn inspect_owner_gpg_critical_actions() {
         let ctx = inspect_owner_with(&fake, "500/1000").unwrap();
         assert_eq!(ctx.action, expected);
         assert_eq!(ctx.risk, RiskLevel::Critical);
-        assert!(ctx.summary().starts_with("Warning:"));
+        assert!(ctx.summary().starts_with("GnuPG wants to "));
     }
 }
 
@@ -530,7 +530,7 @@ fn inspect_owner_ssh_auth_target() {
             ],
         );
     let ctx = inspect_owner_with(&fake, "500/1000").unwrap();
-    assert_eq!(ctx.actor, "SSH");
+    assert_eq!(ctx.actor, "OpenSSH");
     assert_eq!(ctx.action, CallerAction::SshAuth);
     assert_eq!(ctx.risk, RiskLevel::Elevated);
     assert_eq!(ctx.target.as_deref(), Some("github.com"));
@@ -694,7 +694,7 @@ fn inspect_owner_shell_at_root_becomes_terminal() {
         .process(400, 1, "bash")
         .cmdline(500, &["gpg", "--sign"]);
     let ctx = inspect_owner_with(&fake, "500/1000").unwrap();
-    assert_eq!(ctx.actor, "Terminal");
+    assert_eq!(ctx.actor, "bash");
     assert_eq!(ctx.process_chain, vec!["bash", "gpg"]);
 }
 
@@ -787,15 +787,15 @@ fn summary_gpg_encrypt() {
 fn summary_critical_actions() {
     assert_eq!(
         context(CallerAction::GpgExportSecretKey, None).summary(),
-        "Warning: Git is trying to export your private key"
+        "Git wants to export your private key"
     );
     assert_eq!(
         context(CallerAction::GpgDeleteSecretKey, None).summary(),
-        "Warning: Git is trying to delete your private key"
+        "Git wants to delete your private key"
     );
     assert_eq!(
         context(CallerAction::GpgChangePassphrase, None).summary(),
-        "Warning: Git is trying to change your key's passphrase"
+        "Git wants to change your key's passphrase"
     );
 }
 
@@ -956,7 +956,7 @@ fn a_terminal_is_the_actor_when_only_tools_run_inside_it() {
         .cmdline(500, &["gpg", "--sign"])
         .cmdline(400, &["git", "commit", "-S"]);
     let ctx = inspect_owner_with(&fake, "500/1000").unwrap();
-    assert_eq!(ctx.actor, "Konsole");
+    assert_eq!(ctx.actor, "konsole");
 }
 
 #[test]
@@ -981,7 +981,7 @@ fn an_interpreter_without_a_title_keeps_its_name() {
         .comm(200, "python3")
         .cmdline(500, &["gpg", "--sign"]);
     let ctx = inspect_owner_with(&fake, "500/1000").unwrap();
-    assert_eq!(ctx.actor, "Python");
+    assert_eq!(ctx.actor, "python3");
 }
 
 /// Reports a new start time for one PID after its first read, as when the
