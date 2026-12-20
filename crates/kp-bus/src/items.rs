@@ -12,7 +12,7 @@ use zbus::object_server::SignalEmitter;
 
 use crate::caller::Caller;
 use crate::policy::{MAX_PENDING, Pending, now, record_delivery};
-use crate::{Action, Answer, Approval, Error, Item, Shared};
+use crate::{Action, Answer, Approval, Error, Icon, Item, Shared};
 
 /// How long a caller waits for the user before it is denied.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -55,6 +55,19 @@ impl Items {
         self.shared.allow_read(connection, &header).await?;
         let vault = self.shared.vault.clone();
         Ok(blocking::unblock(move || vault.get(&id)).await?)
+    }
+
+    /// Level 2.
+    async fn icon(
+        &self,
+        id: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> Result<Icon, Error> {
+        check_item_id(&id)?;
+        self.shared.allow_read(connection, &header).await?;
+        let vault = self.shared.vault.clone();
+        Ok(blocking::unblock(move || vault.icon(&id)).await?)
     }
 
     /// Level 3: the owner copies the value and clears it on its own timer.
@@ -142,6 +155,7 @@ impl Shared {
         match self.ask("read", &caller, "", "").await? {
             Answer::AllowReader => {
                 self.policy().allow_reader(caller.program());
+                self.dispatch(Action::GrantsChanged);
                 Ok(caller)
             }
             _ => Err(Error::Denied("read".into())),
@@ -170,8 +184,14 @@ impl Shared {
         }
         if !self.policy().may_reveal(caller.program(), id) {
             match self.ask("secret", &caller, &item.title, field).await? {
-                Answer::AllowItem => self.policy().allow_item(caller.program(), id),
-                Answer::AllowProgram => self.policy().allow_program(caller.program()),
+                Answer::AllowItem => {
+                    self.policy().allow_item(caller.program(), id, &item.title);
+                    self.dispatch(Action::GrantsChanged);
+                }
+                Answer::AllowProgram => {
+                    self.policy().allow_program(caller.program());
+                    self.dispatch(Action::GrantsChanged);
+                }
                 _ => return Err(Error::Denied("secret".into())),
             }
         }

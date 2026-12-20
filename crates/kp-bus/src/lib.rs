@@ -30,6 +30,14 @@ pub const OBJECT_PATH: &str = "/org/kryptopass/Vault";
 /// Longest search text `Window.Search` accepts, in characters.
 const MAX_QUERY_CHARS: usize = 256;
 
+/// Largest icon edge an owner sends for a result; KRunner accepts up to 2048.
+pub const MAX_ICON_DIMENSION: u32 = 64;
+/// RGBA8888 pixels for the largest allowed icon.
+pub const MAX_ICON_RGBA_BYTES: usize =
+    (MAX_ICON_DIMENSION as usize) * (MAX_ICON_DIMENSION as usize) * 4;
+pub const ICON_KIND_THEME: &str = "theme";
+pub const ICON_KIND_RASTER: &str = "raster";
+
 /// What a caller asked the owner's UI to do. The owner runs it on its own
 /// thread; the bus never waits for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +54,8 @@ pub enum Action {
     ApprovalsChanged,
     /// `Approvals.Show(id)`: bring that approval to the front.
     ShowApproval(String),
+    /// A level-2 or level-3 permission was granted, revoked or cleared.
+    GrantsChanged,
 }
 
 impl Action {
@@ -62,6 +72,7 @@ impl Action {
             Action::SyncNow(_) => "syncNow",
             Action::ApprovalsChanged => "approvalsChanged",
             Action::ShowApproval(_) => "showApproval",
+            Action::GrantsChanged => "grantsChanged",
         }
     }
 
@@ -89,6 +100,8 @@ pub trait Vault: Send + Sync + 'static {
     /// lists everything. At most `limit`.
     fn search(&self, query: &str, limit: usize) -> Result<Vec<Item>, VaultError>;
     fn get(&self, id: &str) -> Result<Item, VaultError>;
+    /// The item's normalized icon: a theme name or bounded RGBA pixels.
+    fn icon(&self, id: &str) -> Result<Icon, VaultError>;
     /// One field of one item: `password`, `username` or `totp` (the current
     /// code).
     fn secret(&self, id: &str, field: &str) -> Result<Zeroizing<String>, VaultError>;
@@ -128,6 +141,55 @@ pub struct Item {
     pub folder: String,
     /// Fields `Copy` and `Read` can deliver: `password`, `username`, `totp`.
     pub fields: Vec<String>,
+    /// Opaque key of the item's icon: `theme:<name>` or `raster:<...>`;
+    /// empty when no icon is available. Pixels come from `Items.Icon`.
+    pub icon_key: String,
+}
+
+/// A normalized item icon returned by `Items.Icon`.
+///
+/// Theme icons carry only `name`. Raster icons carry bounded RGBA8888 rows
+/// (`width * height * 4` bytes in `rgba`), ready for KRunner's `icon-data`
+/// property.
+#[derive(Debug, Clone, Default, PartialEq, Eq, SerializeDict, DeserializeDict, Type)]
+#[zvariant(signature = "dict")]
+pub struct Icon {
+    pub key: String,
+    /// `theme` | `raster`.
+    pub kind: String,
+    /// Theme icon name when `kind` is `theme`; empty otherwise.
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub row_stride: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Icon {
+    /// Whether this is a valid theme icon entry from the owner.
+    pub fn valid_theme(&self) -> bool {
+        self.kind == ICON_KIND_THEME
+            && self.key.starts_with("theme:")
+            && !self.name.is_empty()
+            && self.name.len() <= 128
+            && self
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+    }
+
+    /// Whether this is a bounded RGBA8888 icon from the owner.
+    pub fn valid_raster(&self) -> bool {
+        self.kind == ICON_KIND_RASTER
+            && self.key.starts_with("raster:")
+            && self.width > 0
+            && self.width <= MAX_ICON_DIMENSION
+            && self.height > 0
+            && self.height <= MAX_ICON_DIMENSION
+            && self.row_stride == self.width.saturating_mul(4)
+            && self.rgba.len() == (self.row_stride as usize).saturating_mul(self.height as usize)
+            && self.rgba.len() <= MAX_ICON_RGBA_BYTES
+    }
 }
 
 /// A request waiting for the user in the owner's window.
@@ -149,6 +211,28 @@ pub struct Approval {
     pub field: String,
     /// Unix seconds.
     pub since: i64,
+}
+
+/// One individual-entry secret permission, until the vault locks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryGrant {
+    /// Real executable of the program.
+    pub program: String,
+    /// Item UUID used by the policy.
+    pub item_id: String,
+    /// Item title captured when the permission was granted.
+    pub item: String,
+}
+
+/// Current level-2 and level-3 permissions for the settings window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Grants {
+    /// Programs remembered for search access (`bus-grants-v1.json`).
+    pub readers: Vec<String>,
+    /// Programs allowed to copy secrets from every entry until lock.
+    pub all_entries: Vec<String>,
+    /// Programs allowed to copy secrets from one entry until lock.
+    pub entries: Vec<EntryGrant>,
 }
 
 /// The user's answer to an [`Approval`].
@@ -449,6 +533,7 @@ impl Service {
                 had
             };
             tracing::info!(phase = "bus", had_pending, "bus grants cleared on lock");
+            self.shared.dispatch(Action::GrantsChanged);
             if had_pending {
                 zbus::block_on(self.shared.approvals_changed());
             }
@@ -542,5 +627,46 @@ impl Service {
         let _ = pending.reply.try_send(answer);
         zbus::block_on(self.shared.approvals_changed());
         true
+    }
+
+    /// Current permissions for the owner's settings window.
+    pub fn grants(&self) -> Grants {
+        self.shared.policy().grants()
+    }
+
+    /// Forgets a program's remembered search access.
+    pub fn revoke_reader(&self, program: &str) -> bool {
+        let removed = self
+            .shared
+            .policy()
+            .revoke_reader(std::path::Path::new(program));
+        if removed {
+            self.shared.dispatch(Action::GrantsChanged);
+        }
+        removed
+    }
+
+    /// Removes a program's all-entries secret permission.
+    pub fn revoke_all_entries(&self, program: &str) -> bool {
+        let removed = self
+            .shared
+            .policy()
+            .revoke_all_entries(std::path::Path::new(program));
+        if removed {
+            self.shared.dispatch(Action::GrantsChanged);
+        }
+        removed
+    }
+
+    /// Removes one program's permission for one entry.
+    pub fn revoke_entry(&self, program: &str, item_id: &str) -> bool {
+        let removed = self
+            .shared
+            .policy()
+            .revoke_entry(std::path::Path::new(program), item_id);
+        if removed {
+            self.shared.dispatch(Action::GrantsChanged);
+        }
+        removed
     }
 }

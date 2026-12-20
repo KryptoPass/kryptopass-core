@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Result, ensure};
+use kryptopass_bus::{MAX_ICON_DIMENSION, MAX_ICON_RGBA_BYTES};
 use kryptopass_core::{EntryIcon, EntryIconAsset};
 use uuid::Uuid;
 
@@ -18,6 +19,82 @@ pub type IconNormalizer = fn(&[u8]) -> Vec<u8>;
 /// Installs the image normalizer. Only the first call counts.
 pub fn set_icon_normalizer(normalize: IconNormalizer) {
     let _ = NORMALIZER.set(normalize);
+}
+
+/// RGBA8888 pixels scaled down for the bus icon protocol.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconRaster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Decodes a canonical vault PNG into a bounded RGBA icon. Desktop installs
+/// it using Qt; without it rasters fall back to theme icons.
+pub type IconRasterizer = fn(&[u8]) -> Option<IconRaster>;
+static RASTERIZER: OnceLock<IconRasterizer> = OnceLock::new();
+
+/// Installs the bus icon rasterizer. Only the first call counts.
+pub fn set_icon_rasterizer(rasterize: IconRasterizer) {
+    let _ = RASTERIZER.set(rasterize);
+}
+
+/// Reads a cached favicon PNG by host. Desktop installs it; it must only read
+/// the local cache and never perform network requests.
+pub type FaviconCacheReader = fn(&str) -> Vec<u8>;
+static FAVICON_READER: OnceLock<FaviconCacheReader> = OnceLock::new();
+
+/// Installs the cached favicon reader. Only the first call counts.
+pub fn set_favicon_cache_reader(reader: FaviconCacheReader) {
+    let _ = FAVICON_READER.set(reader);
+}
+
+/// Cheap cache stamp (mtime + size) for a cached favicon; zero when absent.
+pub type FaviconCacheStamp = fn(&str) -> u64;
+static FAVICON_STAMP: OnceLock<FaviconCacheStamp> = OnceLock::new();
+
+/// Installs the favicon cache stamp reader used to compute item icon keys
+/// without reading or decoding the PNG on every search.
+pub fn set_favicon_cache_stamp(stamp: FaviconCacheStamp) {
+    let _ = FAVICON_STAMP.set(stamp);
+}
+
+pub fn cached_favicon_stamp(host: &str) -> Option<u64> {
+    let read = FAVICON_STAMP.get()?;
+    let stamp = read(host);
+    (stamp != 0).then_some(stamp)
+}
+
+/// Returns normalized RGBA pixels for a canonical PNG, valid for the bus.
+pub fn rasterize_icon(png: &[u8]) -> Option<IconRaster> {
+    let rasterize = RASTERIZER.get()?;
+    let raster = rasterize(png)?;
+    let expected = (raster.width as usize)
+        .checked_mul(raster.height as usize)?
+        .checked_mul(4)?;
+    (raster.width > 0
+        && raster.width <= MAX_ICON_DIMENSION
+        && raster.height > 0
+        && raster.height <= MAX_ICON_DIMENSION
+        && raster.rgba.len() == expected
+        && expected <= MAX_ICON_RGBA_BYTES)
+        .then_some(raster)
+}
+
+/// Returns the validated normalized PNG of a cached favicon, if present.
+pub fn cached_favicon_png(host: &str) -> Option<Vec<u8>> {
+    let read = FAVICON_READER.get()?;
+    let png = read(host);
+    if png.is_empty() || png.len() > kryptopass_core::MAX_ENTRY_ICON_BYTES {
+        return None;
+    }
+    EntryIconAsset {
+        id: Uuid::new_v4(),
+        png: png.clone(),
+    }
+    .validate()
+    .ok()?;
+    Some(png)
 }
 
 #[derive(Default)]

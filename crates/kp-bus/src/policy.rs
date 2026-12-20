@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{Answer, Approval};
+use crate::{Answer, Approval, EntryGrant, Grants};
 
 /// How many approvals may wait at once; more callers get `Busy`.
 pub(crate) const MAX_PENDING: usize = 8;
@@ -25,7 +25,8 @@ pub(crate) struct Policy {
     grants_path: Option<PathBuf>,
     readers: BTreeSet<PathBuf>,
     program_secrets: BTreeSet<PathBuf>,
-    item_secrets: BTreeSet<(PathBuf, String)>,
+    /// `(program, item id)` → item title shown in the permissions settings.
+    item_secrets: BTreeMap<(PathBuf, String), String>,
     pub(crate) pending: BTreeMap<String, Pending>,
     next_id: u64,
 }
@@ -55,16 +56,51 @@ impl Policy {
         self.program_secrets.contains(program)
             || self
                 .item_secrets
-                .contains(&(program.to_path_buf(), item.to_owned()))
+                .contains_key(&(program.to_path_buf(), item.to_owned()))
     }
 
-    pub(crate) fn allow_item(&mut self, program: &Path, item: &str) {
+    pub(crate) fn allow_item(&mut self, program: &Path, item: &str, title: &str) {
         self.item_secrets
-            .insert((program.to_path_buf(), item.to_owned()));
+            .insert((program.to_path_buf(), item.to_owned()), title.to_owned());
     }
 
     pub(crate) fn allow_program(&mut self, program: &Path) {
         self.program_secrets.insert(program.to_path_buf());
+    }
+
+    pub(crate) fn grants(&self) -> Grants {
+        let path = |value: &PathBuf| value.to_string_lossy().into_owned();
+        Grants {
+            readers: self.readers.iter().map(path).collect(),
+            all_entries: self.program_secrets.iter().map(path).collect(),
+            entries: self
+                .item_secrets
+                .iter()
+                .map(|((program, item_id), item)| EntryGrant {
+                    program: path(program),
+                    item_id: item_id.clone(),
+                    item: item.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn revoke_reader(&mut self, program: &Path) -> bool {
+        let removed = self.readers.remove(program);
+        if removed {
+            self.save_readers();
+        }
+        removed
+    }
+
+    pub(crate) fn revoke_all_entries(&mut self, program: &Path) -> bool {
+        self.program_secrets.remove(program)
+    }
+
+    pub(crate) fn revoke_entry(&mut self, program: &Path, item_id: &str) -> bool {
+        self.item_secrets
+            .remove(&(program.to_path_buf(), item_id.to_owned()))
+            .is_some()
     }
 
     /// On lock: secret grants end and every waiting approval is denied.
