@@ -54,6 +54,10 @@ pub enum CallerAction {
     GpgDeleteSecretKey,
     GpgChangePassphrase,
     SshAuth,
+    /// Git pushing over SSH (`git-receive-pack`).
+    GitPush,
+    /// Git fetching, pulling or cloning over SSH (`git-upload-pack`).
+    GitFetch,
     RemoteRequest,
 }
 
@@ -124,6 +128,10 @@ impl CallerContext {
             (CallerAction::GpgChangePassphrase, _) => {
                 tr_noop("Warning: %1 is trying to change your key's passphrase")
             }
+            (CallerAction::GitPush, true) => tr_noop("%1 wants to push changes to %2"),
+            (CallerAction::GitPush, false) => tr_noop("%1 wants to push changes over SSH"),
+            (CallerAction::GitFetch, true) => tr_noop("%1 wants to download from %2"),
+            (CallerAction::GitFetch, false) => tr_noop("%1 wants to download over SSH"),
             (CallerAction::SshAuth, true) => tr_noop("%1 wants to authenticate over SSH to %2"),
             (CallerAction::SshAuth, false) => tr_noop("%1 wants to authenticate over SSH"),
             // A remote request has no local actor: the host (%1) is the only fact.
@@ -184,10 +192,12 @@ impl CallerAction {
             | CallerAction::GitCommitSign
             | CallerAction::GitTagSign
             | CallerAction::GpgSign
-            | CallerAction::GpgEncrypt => RiskLevel::Normal,
-            CallerAction::GpgDecrypt | CallerAction::SshAuth | CallerAction::RemoteRequest => {
-                RiskLevel::Elevated
-            }
+            | CallerAction::GpgEncrypt
+            | CallerAction::GitFetch => RiskLevel::Normal,
+            CallerAction::GpgDecrypt
+            | CallerAction::SshAuth
+            | CallerAction::GitPush
+            | CallerAction::RemoteRequest => RiskLevel::Elevated,
             CallerAction::GpgExportSecretKey
             | CallerAction::GpgDeleteSecretKey
             | CallerAction::GpgChangePassphrase => RiskLevel::Critical,
@@ -350,7 +360,8 @@ fn inspect_owner_in<S: ProcSource, C: AppCatalog>(
     } = recognize::detect(&collapsed, |pid| source.read_cmdline(pid).ok());
     let risk = action.risk();
 
-    let target = if action == CallerAction::SshAuth {
+    // A host (and repository) read from ssh says more than the directory.
+    let target = if ssh_target.is_some() {
         ssh_target
     } else {
         source

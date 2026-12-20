@@ -371,7 +371,10 @@ fn approval_action(action: CallerAction) -> ApprovalAction {
         CallerAction::GpgExportSecretKey => ApprovalAction::GpgExportSecretKey,
         CallerAction::GpgDeleteSecretKey => ApprovalAction::GpgDeleteSecretKey,
         CallerAction::GpgChangePassphrase => ApprovalAction::GpgChangePassphrase,
-        CallerAction::SshAuth => ApprovalAction::SshAuth,
+        // The phone protocol has one SSH action; the requester text says which.
+        CallerAction::SshAuth | CallerAction::GitPush | CallerAction::GitFetch => {
+            ApprovalAction::SshAuth
+        }
         CallerAction::RemoteRequest => ApprovalAction::RemoteRequest,
     }
 }
