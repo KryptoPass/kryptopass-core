@@ -13,6 +13,8 @@ use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+pub mod desktop_entry;
+pub mod program;
 pub mod text;
 
 /// Upper bound for `/proc/<pid>/status` and `/proc/<pid>/stat` reads.
@@ -53,6 +55,14 @@ pub trait ProcSource {
     fn current_uid(&self) -> u32;
     /// Home directory of the user running this process.
     fn home_dir(&self) -> Option<PathBuf>;
+    /// `/proc/<pid>/cgroup`: the systemd units the process runs in.
+    fn read_cgroup(&self, _pid: u32) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// `/.flatpak-info` as the process sees it; absent outside Flatpak.
+    fn read_flatpak_info(&self, _pid: u32) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// The real `/proc` filesystem. Every read is bounded.
@@ -105,6 +115,16 @@ impl ProcSource for Procfs {
 
     fn home_dir(&self) -> Option<PathBuf> {
         std::env::var_os("HOME").map(PathBuf::from)
+    }
+
+    fn read_cgroup(&self, pid: u32) -> io::Result<String> {
+        let bytes = read_bounded(&format!("/proc/{pid}/cgroup"), MAX_SMALL_FILE_BYTES)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn read_flatpak_info(&self, pid: u32) -> io::Result<String> {
+        let bytes = read_bounded(&format!("/proc/{pid}/root/.flatpak-info"), MAX_STATUS_BYTES)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 
