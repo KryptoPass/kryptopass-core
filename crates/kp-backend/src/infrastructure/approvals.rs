@@ -508,6 +508,7 @@ mod tests {
     fn a_trusted_token_replaces_the_inspected_caller() {
         let context = CallerContext {
             actor: "GnuPG".to_owned(),
+            program: None,
             action: CallerAction::GpgDecrypt,
             target: Some("project".to_owned()),
             risk: RiskLevel::Elevated,

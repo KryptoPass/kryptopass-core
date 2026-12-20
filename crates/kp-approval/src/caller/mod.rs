@@ -9,10 +9,20 @@
 //! truncated on a UTF-8 boundary. Unknown command-line arguments are never
 //! copied: only an allowlist of flags and subcommands is interpreted.
 
-use std::path::Path;
+mod recognize;
 
+use std::path::Path;
+use std::sync::OnceLock;
+
+#[cfg(test)]
+use kryptopass_process::desktop_entry::NoApps;
+use kryptopass_process::desktop_entry::{AppCatalog, XdgApps};
+use kryptopass_process::program::{NameSource, ProgramIdentity, identify_program};
 use kryptopass_process::text::{sanitize, truncate_utf8};
 use kryptopass_process::{Ancestor, ProcSource, Procfs, ancestors, status_uid};
+
+#[cfg(test)]
+use recognize::{parse_git_action, parse_gpg_action, parse_ssh_host};
 
 /// Maximum number of processes walked from the requester to its ancestors.
 const MAX_DEPTH: usize = 8;
@@ -58,8 +68,12 @@ pub enum RiskLevel {
 /// Context extracted from a gpg-agent `owner` string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerContext {
-    /// Clean application/agent name for the UI (e.g. `"OpenCode"`).
+    /// The name to show for the requester: [`ProgramIdentity::display_name`]
+    /// of [`Self::program`], or empty for a remote request.
     pub actor: String,
+    /// Every name of the requesting application, for a UI that shows more
+    /// than one (the application ID as secondary text).
+    pub program: Option<ProgramIdentity>,
     /// Cryptographic operation the caller is about to perform.
     pub action: CallerAction,
     /// Short project name or sanitized host. This is display text, not an
@@ -231,64 +245,22 @@ const SHELLS: &[&str] = &[
     "sh", "dash", "bash", "zsh", "fish", "ash", "ksh", "nu", "pwsh",
 ];
 
-fn actor_name(binary: &str) -> String {
-    if SHELLS.contains(&binary) {
-        return "Terminal".to_owned();
-    }
-    match binary {
-        "opencode" => "OpenCode".to_owned(),
-        "claude" => "Claude Code".to_owned(),
-        "code" | "code-oss" => "VS Code".to_owned(),
-        "zed" | "zed-editor" => "Zed".to_owned(),
-        "konsole" => "Konsole".to_owned(),
-        "alacritty" => "Alacritty".to_owned(),
-        "kitty" => "Kitty".to_owned(),
-        "wezterm-gui" => "WezTerm".to_owned(),
-        "foot" => "Foot".to_owned(),
-        "ghostty" => "Ghostty".to_owned(),
-        "gnome-terminal-server" => "Terminal".to_owned(),
-        "tmux" => "tmux".to_owned(),
-        "sshd" => "SSH".to_owned(),
-        "git" => "Git".to_owned(),
-        "gpg" | "gpg2" => "GnuPG".to_owned(),
-        "ssh" => "SSH".to_owned(),
-        "python" | "python3" => "Python".to_owned(),
-        "node" => "Node.js".to_owned(),
-        _ => binary.to_owned(),
-    }
-}
-
-const GIT_GLOBAL_VALUE_ARGS: &[&str] = &["--git-dir", "--work-tree", "--namespace", "--config-env"];
-
-const SSH_VALUE_ARGS: &[&str] = &[
-    "-i", "-o", "-p", "-l", "-F", "-J", "-L", "-R", "-D", "-W", "-b", "-c", "-E", "-I", "-m", "-O",
-    "-Q", "-S", "-w",
-];
-
-const GPG_LONG_VALUE_FLAGS: &[&str] = &[
-    "local-user",
-    "output",
-    "recipient",
-    "homedir",
-    "status-fd",
-    "passphrase-fd",
-    "command-fd",
-    "default-key",
-    "keyring",
-    "secret-keyring",
-    "options",
-    "set-filename",
-    "comment",
-    "logger-fd",
-    "attribute-fd",
-];
-
 /// Parses the `owner` string from gpg-agent and returns a caller context.
+/// The requester is named from the installed applications' desktop entries.
 pub fn inspect_owner(owner: &str) -> Option<CallerContext> {
-    inspect_owner_with(&Procfs, owner)
+    inspect_owner_in(&Procfs, &XdgApps::from_env(), owner)
 }
 
+#[cfg(test)]
 fn inspect_owner_with<S: ProcSource>(source: &S, owner: &str) -> Option<CallerContext> {
+    inspect_owner_in(source, &NoApps, owner)
+}
+
+fn inspect_owner_in<S: ProcSource, C: AppCatalog>(
+    source: &S,
+    catalog: &C,
+    owner: &str,
+) -> Option<CallerContext> {
     let owner = owner.trim();
     if owner.is_empty() {
         return None;
@@ -317,6 +289,7 @@ fn inspect_owner_with<S: ProcSource>(source: &S, owner: &str) -> Option<CallerCo
         if host != local {
             return Some(CallerContext {
                 actor: String::new(),
+                program: None,
                 action: CallerAction::RemoteRequest,
                 target: Some(sanitize_target(host)),
                 risk: RiskLevel::Elevated,
@@ -354,8 +327,27 @@ fn inspect_owner_with<S: ProcSource>(source: &S, owner: &str) -> Option<CallerCo
 
     let collapsed = collapse_shells(&entries);
     let leaf = collapsed.last()?;
-    let actor = actor_name(&pick_actor(&collapsed)?.binary);
-    let (action, ssh_target) = detect_action(&collapsed, source);
+    let requester = pick_actor(&collapsed)?;
+    let mut program = identify_program(source, catalog, requester.pid);
+    // A program KryptoPass knows is shown by its product name.
+    if let Some(program) = program.as_mut() {
+        let known = [program.command.as_deref(), Some(requester.binary.as_str())]
+            .into_iter()
+            .flatten()
+            .find_map(recognize::recognizer);
+        if let Some(known) = known {
+            program.display_name = known.product_name().to_owned();
+            program.name_source = NameSource::Known;
+        }
+    }
+    let actor = program.as_ref().map_or_else(
+        || requester.binary.clone(),
+        |program| program.display_name.clone(),
+    );
+    let recognize::Recognized {
+        action,
+        target: ssh_target,
+    } = recognize::detect(&collapsed, |pid| source.read_cmdline(pid).ok());
     let risk = action.risk();
 
     let target = if action == CallerAction::SshAuth {
@@ -376,6 +368,7 @@ fn inspect_owner_with<S: ProcSource>(source: &S, owner: &str) -> Option<CallerCo
 
     Some(CallerContext {
         actor: sanitize_actor(&actor),
+        program,
         action,
         risk,
         target,
@@ -384,12 +377,36 @@ fn inspect_owner_with<S: ProcSource>(source: &S, owner: &str) -> Option<CallerCo
     })
 }
 
-/// Programs that carry out a request but never decide to make it: the actor
-/// is whoever started them.
-const TOOLS: &[&str] = &[
-    "git", "gpg", "gpg2", "ssh", "tmux", "screen", "env", "nohup", "timeout", "xargs", "make",
-    "just", "sudo", "doas",
+/// Programs that only start others (wrappers, multiplexers, build runners):
+/// they never decide to make a request, so the actor is whoever started them.
+/// Recognized tools (git, gpg, ssh) too.
+const WRAPPERS: &[&str] = &[
+    "tmux", "screen", "env", "nohup", "timeout", "xargs", "make", "just", "sudo", "doas",
 ];
+
+fn is_tool(binary: &str) -> bool {
+    WRAPPERS.contains(&binary) || recognize::recognizer(binary).is_some_and(|known| known.is_tool())
+}
+
+/// A login shell: one of `/etc/shells`, or a common shell when that file is
+/// missing or lists only some.
+fn is_shell(binary: &str) -> bool {
+    static LISTED: OnceLock<Vec<String>> = OnceLock::new();
+    SHELLS.contains(&binary)
+        || LISTED
+            .get_or_init(|| {
+                std::fs::read_to_string("/etc/shells")
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| line.starts_with('/'))
+                    .filter_map(|line| line.rsplit('/').next())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .iter()
+            .any(|shell| shell == binary)
+}
 
 /// The application closest to the request: walking from the leaf up, the first
 /// process that is neither a tool nor a shell. In `konsole → zsh → claude →
@@ -401,7 +418,7 @@ fn pick_actor(chain: &[Ancestor]) -> Option<&Ancestor> {
         .rev()
         .find(|entry| {
             let binary = entry.binary.as_str();
-            !TOOLS.contains(&binary) && !SHELLS.contains(&binary)
+            !is_tool(binary) && !is_shell(binary)
         })
         .or_else(|| chain.first())
 }
@@ -412,233 +429,13 @@ fn collapse_shells(entries: &[Ancestor]) -> Vec<Ancestor> {
         .iter()
         .enumerate()
         .filter(|(index, entry)| {
-            !(SHELLS.contains(&entry.binary.as_str()) && *index > 0 && *index + 1 < entries.len())
+            !(is_shell(&entry.binary) && *index > 0 && *index + 1 < entries.len())
         })
         .map(|(_, entry)| Ancestor {
             pid: entry.pid,
             binary: entry.binary.clone(),
         })
         .collect()
-}
-
-fn split_cmdline(cmdline: &[u8]) -> Vec<&[u8]> {
-    cmdline
-        .split(|&byte| byte == 0)
-        .filter(|part| !part.is_empty())
-        .collect()
-}
-
-fn is_gpg(binary: &str) -> bool {
-    matches!(binary, "gpg" | "gpg2")
-}
-
-fn is_git(binary: &str) -> bool {
-    binary == "git"
-}
-
-fn is_ssh(binary: &str) -> bool {
-    binary == "ssh"
-}
-
-fn detect_action<S: ProcSource>(chain: &[Ancestor], source: &S) -> (CallerAction, Option<String>) {
-    let Some(leaf) = chain.last() else {
-        return (CallerAction::Unknown, None);
-    };
-    let leaf_cmdline = source.read_cmdline(leaf.pid).ok();
-    let parts = leaf_cmdline
-        .as_deref()
-        .map(split_cmdline)
-        .unwrap_or_default();
-
-    if is_ssh(&leaf.binary) {
-        return match parse_ssh_host(&parts) {
-            Some(host) => (CallerAction::SshAuth, Some(host)),
-            None => (CallerAction::Unknown, None),
-        };
-    }
-
-    if is_gpg(&leaf.binary) {
-        let action = parse_gpg_action(&parts);
-        if action == CallerAction::GpgSign {
-            if let Some(git) = chain.iter().find(|entry| is_git(&entry.binary)) {
-                if let Ok(git_cmdline) = source.read_cmdline(git.pid) {
-                    let git_parts = split_cmdline(&git_cmdline);
-                    let git_action = parse_git_action(&git_parts);
-                    if matches!(
-                        git_action,
-                        CallerAction::GitCommitSign | CallerAction::GitTagSign
-                    ) {
-                        return (git_action, None);
-                    }
-                }
-            }
-        }
-        return (action, None);
-    }
-
-    if is_git(&leaf.binary) {
-        return (parse_git_action(&parts), None);
-    }
-
-    (CallerAction::Unknown, None)
-}
-
-fn parse_gpg_action(parts: &[&[u8]]) -> CallerAction {
-    let mut short_flags: Vec<char> = Vec::new();
-    let mut long_flags: Vec<String> = Vec::new();
-    let mut skip_next = false;
-    let mut passed_double_dash = false;
-
-    for &part in parts {
-        let s = match std::str::from_utf8(part) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        if passed_double_dash {
-            break;
-        }
-        if s == "--" {
-            passed_double_dash = true;
-            continue;
-        }
-        if skip_next {
-            skip_next = false;
-            continue;
-        }
-
-        if let Some(long) = s.strip_prefix("--") {
-            let (name, inline_value) = match long.split_once('=') {
-                Some((name, _)) => (name, true),
-                None => (long, false),
-            };
-            long_flags.push(name.to_owned());
-            if !inline_value && GPG_LONG_VALUE_FLAGS.contains(&name) {
-                skip_next = true;
-            }
-        } else if let Some(short) = s.strip_prefix('-') {
-            let mut chars = short.chars();
-            while let Some(flag) = chars.next() {
-                short_flags.push(flag);
-                if matches!(flag, 'u' | 'o' | 'r') {
-                    if chars.as_str().is_empty() {
-                        skip_next = true;
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    let has_short = |flag: char| short_flags.contains(&flag);
-    let has_long = |name: &str| long_flags.iter().any(|flag| flag == name);
-
-    if has_long("delete-secret-key")
-        || has_long("delete-secret-keys")
-        || has_long("delete-secret-and-public-key")
-    {
-        return CallerAction::GpgDeleteSecretKey;
-    }
-    if has_long("export-secret-keys") || has_long("export-secret-subkeys") {
-        return CallerAction::GpgExportSecretKey;
-    }
-    if has_long("passwd") {
-        return CallerAction::GpgChangePassphrase;
-    }
-    if has_long("decrypt") || has_short('d') {
-        return CallerAction::GpgDecrypt;
-    }
-    if has_long("sign")
-        || has_long("detach-sign")
-        || has_long("clearsign")
-        || has_short('s')
-        || has_short('b')
-    {
-        return CallerAction::GpgSign;
-    }
-    if has_long("encrypt") || has_long("symmetric") || has_short('e') || has_short('c') {
-        return CallerAction::GpgEncrypt;
-    }
-
-    CallerAction::Unknown
-}
-
-fn parse_git_action(parts: &[&[u8]]) -> CallerAction {
-    let mut index = 1;
-
-    while index < parts.len() {
-        let s = match std::str::from_utf8(parts[index]) {
-            Ok(s) => s,
-            Err(_) => {
-                index += 1;
-                continue;
-            }
-        };
-
-        if s == "--" {
-            index += 1;
-            continue;
-        }
-        if s.starts_with("--") {
-            if s.contains('=') || GIT_GLOBAL_VALUE_ARGS.contains(&s) {
-                index += if s.contains('=') { 1 } else { 2 };
-            } else {
-                index += 1;
-            }
-            continue;
-        }
-        if s.starts_with('-') && s.len() > 1 {
-            index += if s == "-C" || s == "-c" { 2 } else { 1 };
-            continue;
-        }
-
-        return match s {
-            "commit" => CallerAction::GitCommitSign,
-            "tag" => CallerAction::GitTagSign,
-            _ => CallerAction::Unknown,
-        };
-    }
-
-    CallerAction::Unknown
-}
-
-fn parse_ssh_host(parts: &[&[u8]]) -> Option<String> {
-    let mut index = 1;
-
-    while index < parts.len() {
-        let s = match std::str::from_utf8(parts[index]) {
-            Ok(s) => s,
-            Err(_) => {
-                index += 1;
-                continue;
-            }
-        };
-
-        if s == "--" {
-            index += 1;
-            continue;
-        }
-        if s.starts_with('-') && s.len() > 1 {
-            index += if SSH_VALUE_ARGS.contains(&s) { 2 } else { 1 };
-            continue;
-        }
-
-        let host = match s.rsplit_once('@') {
-            Some((_, host)) => host,
-            None => s,
-        };
-        if host.is_empty() || host.len() > 64 || host.starts_with('-') {
-            return None;
-        }
-        let valid = host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'));
-        if !valid {
-            return None;
-        }
-        return Some(host.to_owned());
-    }
-
-    None
 }
 
 #[cfg(test)]

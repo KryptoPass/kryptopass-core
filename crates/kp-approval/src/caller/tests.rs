@@ -201,44 +201,6 @@ fn sanitize_truncates_chain_entry() {
     assert_eq!(sanitize_chain_entry(&long).len(), MAX_CHAIN_ENTRY_BYTES);
 }
 
-// ── actor_name ───────────────────────────────────────────────
-
-#[test]
-fn actor_name_known() {
-    assert_eq!(actor_name("opencode"), "OpenCode");
-    assert_eq!(actor_name("claude"), "Claude Code");
-    assert_eq!(actor_name("code"), "VS Code");
-    assert_eq!(actor_name("zed"), "Zed");
-    assert_eq!(actor_name("konsole"), "Konsole");
-    assert_eq!(actor_name("alacritty"), "Alacritty");
-    assert_eq!(actor_name("kitty"), "Kitty");
-    assert_eq!(actor_name("wezterm-gui"), "WezTerm");
-    assert_eq!(actor_name("foot"), "Foot");
-    assert_eq!(actor_name("ghostty"), "Ghostty");
-    assert_eq!(actor_name("gnome-terminal-server"), "Terminal");
-    assert_eq!(actor_name("tmux"), "tmux");
-    assert_eq!(actor_name("git"), "Git");
-    assert_eq!(actor_name("gpg"), "GnuPG");
-    assert_eq!(actor_name("gpg2"), "GnuPG");
-    assert_eq!(actor_name("ssh"), "SSH");
-    assert_eq!(actor_name("sshd"), "SSH");
-    assert_eq!(actor_name("python"), "Python");
-    assert_eq!(actor_name("python3"), "Python");
-    assert_eq!(actor_name("node"), "Node.js");
-}
-
-#[test]
-fn actor_name_shell_is_terminal() {
-    for shell in SHELLS {
-        assert_eq!(actor_name(shell), "Terminal");
-    }
-}
-
-#[test]
-fn actor_name_unknown() {
-    assert_eq!(actor_name("unknown-app"), "unknown-app");
-}
-
 // ── exe_basename ─────────────────────────────────────────────
 
 #[test]
@@ -764,6 +726,7 @@ fn inspect_owner_remote_host_with_spaces() {
 fn context(action: CallerAction, target: Option<&str>) -> CallerContext {
     CallerContext {
         actor: "Git".to_owned(),
+        program: None,
         action,
         target: target.map(str::to_owned),
         risk: action.risk(),
