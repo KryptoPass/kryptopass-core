@@ -321,7 +321,8 @@ fn augmented_description(
     caller: Option<&str>,
     hint: Option<&str>,
 ) -> Option<String> {
-    let description = trim_trailing_breaks(description);
+    let cleaned = without_empty_comment(description);
+    let description = trim_trailing_breaks(&cleaned);
     let escaped_caller = caller
         .map(kryptopass_approval::escape)
         .filter(|text| !text.is_empty());
@@ -330,7 +331,8 @@ fn augmented_description(
     }
 
     if let Some(caller) = escaped_caller.as_deref() {
-        let augmented = join_parts(&[description, caller, hint.unwrap_or("")]);
+        // Who asks comes first; gpg-agent's own text follows.
+        let augmented = join_parts(&[caller, description, hint.unwrap_or("")]);
         if augmented.len() <= MAX_SETDESC_TEXT {
             return Some(augmented);
         }
@@ -354,6 +356,16 @@ fn augmented_description(
     }
 
     None
+}
+
+/// gpg-agent's text without the line `()` it writes for an SSH key that has
+/// no comment.
+fn without_empty_comment(description: &str) -> String {
+    description
+        .split("%0A")
+        .filter(|line| line.trim() != "()")
+        .collect::<Vec<_>>()
+        .join("%0A")
 }
 
 /// Joins non-empty Assuan fragments with exactly one blank line, so a
