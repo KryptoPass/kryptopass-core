@@ -12,6 +12,7 @@ name = "kryptopass-pinentry"
 path = "src/main.rs"
 
 [dependencies]
+kryptopass-i18n = { package = "kp-i18n", path = "../kp-i18n" }
 kp-process = { path = "../kp-process" }
 kryptopass-approval = { package = "kp-approval", path = "../kp-approval" }
 libc = "0.2"

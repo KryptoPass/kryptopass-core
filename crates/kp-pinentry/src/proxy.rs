@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 
 use crate::assuan::{Line, Reply, classify, read_line};
 use crate::fallback::{Event, Fallback};
+use crate::purpose::{FALLBACK_TITLE, Purpose};
 use crate::remote::Remote;
 use crate::{log, remote};
+use kryptopass_i18n::{Message, ki18nc};
 
 /// How long the app gets to answer before the local dialog opens. An app
 /// without a connected phone answers "unavailable" well within it.
@@ -20,22 +22,18 @@ const QUICK_ANSWER: Duration = Duration::from_millis(300);
 /// Added to the local dialog while the phone can also answer. Joined to the
 /// other parts with a single blank line, so it carries no leading separator.
 /// English source; translated with the app's catalog where it is shown.
-const PHONE_HINT: &str = kryptopass_approval::tr_noop("You can also answer on your phone.");
+const PHONE_HINT: Message = ki18nc!("@info", "You can also answer on your phone.");
 
-/// First line of the local dialog when KryptoPass itself asks: what for, before
-/// any key detail.
-const UNLOCK_VAULT: &str = kryptopass_approval::tr_noop("Unlock the KryptoPass vault");
-/// Accept button while a passphrase or PIN unlocks a key.
-const UNLOCK_BUTTON: &str = kryptopass_approval::tr_noop("Unlock");
+/// Shown before the phone hint, as its icon.
+const PHONE_ICON: &str = "📱";
+/// Field label while a key's passphrase is asked for (gpg-agent's own reads
+/// "Passphrase:" in some languages without the article).
+const PASSPHRASE_LABEL: Message = ki18nc!("@label:textbox", "Passphrase:");
 /// Accept button for a new passphrase, and the one put back after a prompt.
-const OK_BUTTON: &str = kryptopass_approval::tr_noop("OK");
+const OK_BUTTON: Message = ki18nc!("@action:button", "OK");
 /// Labels of the key IDs, grouped in fours.
-const KEY_ID_LABEL: &str = kryptopass_approval::tr_noop("Key ID");
-const PRIMARY_KEY_LABEL: &str = kryptopass_approval::tr_noop("Primary key");
-
-/// Window title used when gpg-agent did not send one, so pinentry does not
-/// invent `[pid]@host (command...)`.
-const LOCAL_TITLE: &str = "KryptoPass";
+const KEY_ID_LABEL: Message = ki18nc!("@label", "Key ID");
+const PRIMARY_KEY_LABEL: Message = ki18nc!("@label", "Primary key");
 
 /// Longest argument text copied into the log.
 const LOG_ARGUMENT: usize = 300;
@@ -47,6 +45,8 @@ pub struct Prompt {
     pub owner: Option<String>,
     pub description: String,
     pub title: Option<String>,
+    /// `SETPROMPT` from gpg-agent: the field label it chose.
+    field_label: Option<String>,
     /// `OPTION pinentry-user-data=...`: one-shot nonce from the KryptoPass
     /// process that launched `gpg`, forwarded to the app for verification.
     pub user_data: Option<String>,
@@ -81,6 +81,7 @@ impl Prompt {
             }
             "SETDESC" => self.description = argument.clone(),
             "SETTITLE" => self.title = (!argument.is_empty()).then(|| argument.clone()),
+            "SETPROMPT" => self.field_label = (!argument.is_empty()).then(|| argument.clone()),
             "SETERROR" => self.retry = !argument.is_empty(),
             "SETREPEAT" => self.repeat = true,
             "SETOK" => self.ok_from_agent = true,
@@ -229,7 +230,7 @@ fn question(
         prompt.trusted_label.is_some() || (prompt.user_data.is_some() && remote::identify(prompt));
     if trusted && prompt.trusted_label.is_none() {
         // Same text the phone shows: only a vault unlock issues nonces.
-        prompt.trusted_label = Some(crate::i18n::tr(kryptopass_approval::TRUSTED_UNLOCK_LABEL));
+        prompt.trusted_label = Some(kryptopass_approval::TRUSTED_UNLOCK.to_string());
     }
     let mut pending = remote::start(prompt, number, fallback.events());
     if let Some(asked) = pending.take() {
@@ -251,28 +252,47 @@ fn question(
     // The backend inspects the owner for the phone request; the pinentry is a
     // separate process, so it inspects it again to describe the local dialog.
     // Who asks and what for comes first; for the vault, the request itself.
-    let caller_summary = if trusted {
-        Some(crate::i18n::tr(UNLOCK_VAULT))
+    let context = if trusted {
+        None
     } else {
         prompt
             .owner
             .as_deref()
             .and_then(kryptopass_approval::caller::inspect_owner)
-            .map(|context| context.summary_with(crate::i18n::tr))
     };
-    let mut title_modified = false;
-    if prompt.title.is_none() {
-        set_title(fallback, events, LOCAL_TITLE)?;
-        title_modified = true;
+    let purpose = match (&context, trusted) {
+        (_, true) => Purpose::Vault,
+        (Some(context), false) => Purpose::Caller(context.action),
+        (None, false) => Purpose::Unknown,
+    };
+    let caller_summary = if trusted {
+        prompt.trusted_label.clone()
+    } else {
+        context
+            .as_ref()
+            .map(|context| context.message().to_string())
+    };
+    // The title names the action; gpg-agent's own title is put back after.
+    let title = match purpose.title() {
+        Some(title) => kryptopass_approval::escape(&title.to_string()),
+        None => prompt
+            .title
+            .clone()
+            .unwrap_or_else(|| FALLBACK_TITLE.to_owned()),
+    };
+    let title_modified = prompt.title.as_deref() != Some(title.as_str());
+    if title_modified {
+        set_title(fallback, events, &title)?;
     }
-    let hint = hinted.then(|| kryptopass_approval::escape(&crate::i18n::tr(PHONE_HINT)));
+    let hint = hinted.then(|| kryptopass_approval::escape(&format!("{PHONE_ICON} {PHONE_HINT}")));
     let mut description_modified = false;
-    let description = summarized_description(
+    let summarized = summarized_description(
         &prompt.description,
         caller_summary.as_deref(),
         hint.as_deref(),
-    )
-    .or_else(|| {
+    );
+    let is_key_passphrase = summarized.is_some();
+    let description = summarized.or_else(|| {
         augmented_description(
             &prompt.description,
             caller_summary.as_deref(),
@@ -283,26 +303,47 @@ fn question(
         set_description(fallback, events, &description)?;
         description_modified = true;
     }
-    // A verb on the accept button, unless gpg-agent named it.
-    let ok_modified = prompt.last_command == "GETPIN" && !prompt.ok_from_agent;
+    let asks_passphrase = prompt.last_command == "GETPIN";
+    // The verb of the action on the accept button, unless gpg-agent named it.
+    let ok_modified = asks_passphrase && !prompt.ok_from_agent;
     if ok_modified {
         let label = if prompt.repeat {
             OK_BUTTON
         } else {
-            UNLOCK_BUTTON
+            purpose.accept_button()
         };
-        set_ok(fallback, events, &crate::i18n::tr(label))?;
+        set_ok(fallback, events, &label.to_string())?;
+    }
+    // A key's passphrase, never a card PIN or a new passphrase.
+    let label_modified = asks_passphrase
+        && is_key_passphrase
+        && !prompt.repeat
+        && !prompt
+            .field_label
+            .as_deref()
+            .is_some_and(|label| label.contains("PIN"));
+    if label_modified {
+        let label = kryptopass_approval::escape(&PASSPHRASE_LABEL.to_string());
+        set_field_label(fallback, events, &label)?;
     }
     fallback.write(command.bytes())?;
     relay(agent_in, agent_out, fallback, events, prompt, &mut pending)?;
-    if ok_modified && fallback.is_running() {
-        set_ok(fallback, events, &crate::i18n::tr(OK_BUTTON))?;
+    if !fallback.is_running() {
+        return Ok(());
     }
-    if description_modified && fallback.is_running() {
+    if ok_modified {
+        set_ok(fallback, events, &OK_BUTTON.to_string())?;
+    }
+    if label_modified {
+        let label = prompt.field_label.clone().unwrap_or_default();
+        set_field_label(fallback, events, &label)?;
+    }
+    if description_modified {
         set_description(fallback, events, &prompt.description)?;
     }
-    if title_modified && fallback.is_running() {
-        set_title(fallback, events, "")?;
+    if title_modified {
+        let title = prompt.title.clone().unwrap_or_default();
+        set_title(fallback, events, &title)?;
     }
     Ok(())
 }
@@ -458,14 +499,36 @@ fn summarized_description(
     hint: Option<&str>,
 ) -> Option<String> {
     let summary = crate::key_summary::parse(description)?;
-    let key = summary.render(
-        crate::i18n::natural_date,
-        &crate::i18n::tr(KEY_ID_LABEL),
-        &crate::i18n::tr(PRIMARY_KEY_LABEL),
-    );
     let caller = caller.map(kryptopass_approval::escape).unwrap_or_default();
-    let text = join_parts(&[&caller, hint.unwrap_or(""), &key]);
+    // A user ID the first line already names is not repeated.
+    let names_user = !caller.is_empty()
+        && caller
+            .to_lowercase()
+            .contains(&summary.user_id().to_lowercase());
+    let key = summary.render(
+        kryptopass_i18n::format_date,
+        &KEY_ID_LABEL.to_string(),
+        &PRIMARY_KEY_LABEL.to_string(),
+        !names_user,
+    );
+    // Who asks, the key, then the phone as the other way to answer.
+    let text = join_parts(&[&caller, &key, hint.unwrap_or("")]);
     (text.len() <= MAX_SETDESC_TEXT).then_some(text)
+}
+
+/// Sends the field label to the fallback only; an empty one clears it.
+fn set_field_label(
+    fallback: &mut Fallback,
+    events: &Receiver<Event>,
+    label: &str,
+) -> io::Result<()> {
+    if label.is_empty() {
+        fallback.write(b"SETPROMPT\n")?;
+    } else {
+        fallback.write(format!("SETPROMPT {label}\n").as_bytes())?;
+    }
+    fallback.read_reply(events)?;
+    Ok(())
 }
 
 /// Sends the accept button text to the fallback only, swallowing its reply.
@@ -721,7 +784,8 @@ mod tests {
 
     #[test]
     fn hint_is_appended_only_when_requested() {
-        let hinted = augmented_description("Firmar", Some("Git"), Some(PHONE_HINT)).expect("fits");
+        let hinted =
+            augmented_description("Firmar", Some("Git"), Some(PHONE_HINT.text())).expect("fits");
         assert_eq!(hinted, format!("Firmar%0A%0AGit%0A%0A{PHONE_HINT}"));
         let plain = augmented_description("Firmar", Some("Git"), None).expect("fits");
         assert!(!plain.contains("phone"));
@@ -737,15 +801,16 @@ mod tests {
 
     #[test]
     fn hint_gets_exactly_one_separator() {
-        let text = augmented_description("Firmar%0A", Some("Git"), Some(PHONE_HINT)).expect("fits");
+        let text =
+            augmented_description("Firmar%0A", Some("Git"), Some(PHONE_HINT.text())).expect("fits");
         assert_eq!(text, format!("Firmar%0A%0AGit%0A%0A{PHONE_HINT}"));
     }
 
     #[test]
     fn caller_is_dropped_before_the_hint() {
-        let description = "d".repeat(MAX_SETDESC_TEXT - "%0A%0A".len() - PHONE_HINT.len());
-        let text =
-            augmented_description(&description, Some("Git"), Some(PHONE_HINT)).expect("hint fits");
+        let description = "d".repeat(MAX_SETDESC_TEXT - "%0A%0A".len() - PHONE_HINT.text().len());
+        let text = augmented_description(&description, Some("Git"), Some(PHONE_HINT.text()))
+            .expect("hint fits");
         assert_eq!(text, format!("{description}%0A%0A{PHONE_HINT}"));
         assert!(!text.contains("Git"));
     }
@@ -759,10 +824,10 @@ mod tests {
     #[test]
     fn oversized_description_truncates_without_splitting_escapes() {
         let description = format!("{}%41", "d".repeat(MAX_SETDESC_TEXT));
-        let text = augmented_description(&description, None, Some(PHONE_HINT))
+        let text = augmented_description(&description, None, Some(PHONE_HINT.text()))
             .expect("truncated hint fits");
         assert!(text.len() <= MAX_SETDESC_TEXT);
-        assert!(text.ends_with(PHONE_HINT));
+        assert!(text.ends_with(PHONE_HINT.text()));
         let prefix = text
             .strip_suffix(&format!("%0A%0A{PHONE_HINT}"))
             .expect("hint suffix");

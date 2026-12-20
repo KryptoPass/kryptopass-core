@@ -39,6 +39,11 @@ pub fn parse(description: &str) -> Option<KeySummary<'_>> {
 }
 
 impl KeySummary<'_> {
+    /// The user ID, still Assuan-escaped.
+    pub fn user_id(&self) -> &str {
+        self.user_id
+    }
+
     /// Assuan-escaped lines: user ID; `OpenPGP · ALGO · N bits · date`; the
     /// key ID; the primary key ID when different. `date` formats the
     /// creation date; the labels are already translated.
@@ -47,6 +52,7 @@ impl KeySummary<'_> {
         date: impl Fn(i32, u32, u32) -> String,
         key_label: &str,
         primary_label: &str,
+        with_user_id: bool,
     ) -> String {
         let (year, month, day) = self.created;
         let mut facts = vec!["OpenPGP".to_owned()];
@@ -55,11 +61,14 @@ impl KeySummary<'_> {
             facts.push(format!("{bits} bits"));
         }
         facts.push(date(year, month, day));
-        let mut lines = vec![
-            self.user_id.to_owned(),
+        let mut lines = Vec::new();
+        if with_user_id {
+            lines.push(self.user_id.to_owned());
+        }
+        lines.extend([
             kryptopass_approval::escape(&facts.join(" · ")),
             kryptopass_approval::escape(&format!("{key_label}: {}", grouped(self.key_id))),
-        ];
+        ]);
         if let Some(primary) = self.primary_id {
             lines.push(kryptopass_approval::escape(&format!(
                 "{primary_label}: {}",

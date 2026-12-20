@@ -11,6 +11,7 @@ description = "Approval requests between kryptopass-pinentry and KryptoPass"
 name = "kryptopass_approval"
 
 [dependencies]
+kryptopass-i18n = { package = "kp-i18n", path = "../kp-i18n" }
 kp-process = { path = "../kp-process" }
 libc = "0.2"
 zeroize = "1"

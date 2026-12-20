@@ -11,6 +11,8 @@
 
 mod recognize;
 
+use kryptopass_i18n::{Message, ki18nc};
+
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -94,95 +96,66 @@ pub struct CallerContext {
 
 impl CallerContext {
     /// The sentence for the `requester` field and the local dialog, in the
-    /// English source language. Use [`Self::summary_with`] to translate it.
+    /// English source language; [`Self::message`] translates.
     ///
     /// The result is plain text (no Assuan escapes); escape it with
     /// [`crate::escape`] before placing it in a pinentry `SETDESC` command.
     pub fn summary(&self) -> String {
-        self.summary_with(str::to_owned)
+        self.message().source()
     }
 
-    /// [`Self::summary`] with `translate` applied to the source template before
-    /// `%1` (actor) and `%2` (target) are filled in; a remote request has only
-    /// `%1` (host). The arguments are never
-    /// interpreted, so a `%` in a directory name stays literal.
-    pub fn summary_with(&self, translate: impl Fn(&str) -> String) -> String {
+    /// The sentence as a message: `%1` is the actor and `%2` the target; a
+    /// remote request has only `%1` (host). Arguments are never interpreted,
+    /// so a `%` in a directory name stays literal.
+    pub fn message(&self) -> Message {
         let target = self.target.as_deref().filter(|target| !target.is_empty());
         let template = match (self.action, target.is_some()) {
-            (CallerAction::GitCommitSign, true) => tr_noop("%1 wants to sign a commit in %2"),
-            (CallerAction::GitCommitSign, false) => tr_noop("%1 wants to sign a commit"),
-            (CallerAction::GitTagSign, true) => tr_noop("%1 wants to sign a tag in %2"),
-            (CallerAction::GitTagSign, false) => tr_noop("%1 wants to sign a tag"),
-            (CallerAction::GpgSign, true) => tr_noop("%1 wants to sign data in %2"),
-            (CallerAction::GpgSign, false) => tr_noop("%1 wants to sign data"),
-            (CallerAction::GpgDecrypt, true) => tr_noop("%1 wants to decrypt data in %2"),
-            (CallerAction::GpgDecrypt, false) => tr_noop("%1 wants to decrypt data"),
-            (CallerAction::GpgEncrypt, true) => tr_noop("%1 wants to encrypt data in %2"),
-            (CallerAction::GpgEncrypt, false) => tr_noop("%1 wants to encrypt data"),
+            (CallerAction::GitCommitSign, true) => {
+                ki18nc!("@info", "%1 wants to sign a commit in %2")
+            }
+            (CallerAction::GitCommitSign, false) => ki18nc!("@info", "%1 wants to sign a commit"),
+            (CallerAction::GitTagSign, true) => ki18nc!("@info", "%1 wants to sign a tag in %2"),
+            (CallerAction::GitTagSign, false) => ki18nc!("@info", "%1 wants to sign a tag"),
+            (CallerAction::GpgSign, true) => ki18nc!("@info", "%1 wants to sign data in %2"),
+            (CallerAction::GpgSign, false) => ki18nc!("@info", "%1 wants to sign data"),
+            (CallerAction::GpgDecrypt, true) => ki18nc!("@info", "%1 wants to decrypt data in %2"),
+            (CallerAction::GpgDecrypt, false) => ki18nc!("@info", "%1 wants to decrypt data"),
+            (CallerAction::GpgEncrypt, true) => ki18nc!("@info", "%1 wants to encrypt data in %2"),
+            (CallerAction::GpgEncrypt, false) => ki18nc!("@info", "%1 wants to encrypt data"),
             (CallerAction::GpgExportSecretKey, _) => {
-                tr_noop("Warning: %1 is trying to export your private key")
+                ki18nc!("@info", "%1 wants to export your private key")
             }
             (CallerAction::GpgDeleteSecretKey, _) => {
-                tr_noop("Warning: %1 is trying to delete your private key")
+                ki18nc!("@info", "%1 wants to delete your private key")
             }
             (CallerAction::GpgChangePassphrase, _) => {
-                tr_noop("Warning: %1 is trying to change your key's passphrase")
+                ki18nc!("@info", "%1 wants to change your key's passphrase")
             }
-            (CallerAction::GitPush, true) => tr_noop("%1 wants to push changes to %2"),
-            (CallerAction::GitPush, false) => tr_noop("%1 wants to push changes over SSH"),
-            (CallerAction::GitFetch, true) => tr_noop("%1 wants to download from %2"),
-            (CallerAction::GitFetch, false) => tr_noop("%1 wants to download over SSH"),
-            (CallerAction::SshAuth, true) => tr_noop("%1 wants to authenticate over SSH to %2"),
-            (CallerAction::SshAuth, false) => tr_noop("%1 wants to authenticate over SSH"),
+            (CallerAction::GitPush, true) => ki18nc!("@info", "%1 wants to push changes to %2"),
+            (CallerAction::GitPush, false) => ki18nc!("@info", "%1 wants to push changes over SSH"),
+            (CallerAction::GitFetch, true) => ki18nc!("@info", "%1 wants to download from %2"),
+            (CallerAction::GitFetch, false) => ki18nc!("@info", "%1 wants to download over SSH"),
+            (CallerAction::SshAuth, true) => {
+                ki18nc!("@info", "%1 wants to authenticate over SSH to %2")
+            }
+            (CallerAction::SshAuth, false) => ki18nc!("@info", "%1 wants to authenticate over SSH"),
             // A remote request has no local actor: the host (%1) is the only fact.
             (CallerAction::RemoteRequest, true) => {
-                tr_noop("An application on %1 asks to use your key")
+                ki18nc!("@info", "An application on %1 asks to use your key")
             }
             (CallerAction::RemoteRequest, false) => {
-                tr_noop("A remote application asks to use your key")
+                ki18nc!("@info", "A remote application asks to use your key")
             }
-            (CallerAction::Unknown, true) => tr_noop("%1 asks to use your key in %2"),
-            (CallerAction::Unknown, false) => tr_noop("%1 asks to use your key"),
+            (CallerAction::Unknown, true) => ki18nc!("@info", "%1 asks to use your key in %2"),
+            (CallerAction::Unknown, false) => ki18nc!("@info", "%1 asks to use your key"),
         };
         let target = target.unwrap_or("");
-        let arguments: &[&str] = if self.action == CallerAction::RemoteRequest {
-            &[target]
+        if self.action == CallerAction::RemoteRequest {
+            template.arg(target)
         } else {
-            &[&self.actor, target]
-        };
-        fill(&translate(template), arguments)
-    }
-}
-
-/// Marks a source text for extraction (`Messages.sh` in Desktop collects
-/// `tr_noop` from every core crate) and returns it unchanged.
-pub const fn tr_noop(source: &'static str) -> &'static str {
-    source
-}
-
-/// Replaces `%1`, `%2`, ... in one pass; argument text is copied verbatim.
-fn fill(template: &str, arguments: &[&str]) -> String {
-    let mut output = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(start) = rest.find('%') {
-        output.push_str(&rest[..start]);
-        rest = &rest[start + 1..];
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let argument = rest[..digits]
-            .parse::<usize>()
-            .ok()
-            .and_then(|number| number.checked_sub(1))
-            .and_then(|index| arguments.get(index));
-        match argument {
-            Some(argument) => {
-                output.push_str(argument);
-                rest = &rest[digits..];
-            }
-            None => output.push('%'),
+            template.arg(self.actor.as_str()).arg(target)
         }
     }
-    output.push_str(rest);
-    output
 }
 
 impl CallerAction {

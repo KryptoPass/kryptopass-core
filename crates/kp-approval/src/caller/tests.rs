@@ -1062,10 +1062,9 @@ fn start_time_is_read_after_the_command_name() {
 #[test]
 fn summary_is_translated_before_the_arguments_are_filled() {
     let ctx = context(CallerAction::GitCommitSign, Some("100%2"));
-    let translated = ctx.summary_with(|source| {
-        assert_eq!(source, "%1 wants to sign a commit in %2");
-        "%1 quiere firmar un commit en %2".to_owned()
-    });
+    let message = ctx.message();
+    assert_eq!(message.text(), "%1 wants to sign a commit in %2");
+    let translated = message.fill("%1 quiere firmar un commit en %2");
     assert_eq!(translated, "Git quiere firmar un commit en 100%2");
 }
 

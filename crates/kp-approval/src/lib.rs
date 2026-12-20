@@ -16,15 +16,19 @@ mod server;
 pub use server::{Server, start};
 
 pub mod caller;
-pub use caller::{
-    CallerAction, CallerContext, CallerContext as Caller, RiskLevel, inspect_owner, tr_noop,
-};
+pub use caller::{CallerAction, CallerContext, CallerContext as Caller, RiskLevel, inspect_owner};
+
+use kryptopass_i18n::{Message, ki18n};
 
 /// Shown, on the phone and in the local dialog, when a verified
 /// `PINENTRY_USER_DATA` nonce proves KryptoPass itself started the `gpg`.
 /// Vault unlock is the only operation that issues nonces, so the pinentry, which
-/// only learns "verified", can name it too. English source; translate where shown.
-pub const TRUSTED_UNLOCK_LABEL: &str = tr_noop("KryptoPass wants to unlock your vault");
+/// only learns "verified", can name it too.
+pub const TRUSTED_UNLOCK: Message = ki18n!("KryptoPass wants to unlock your vault");
+
+/// [`TRUSTED_UNLOCK`]'s English source, for the backend until it moves to
+/// `kp-i18n`; translated there by the same, context-free entry.
+pub const TRUSTED_UNLOCK_LABEL: &str = "KryptoPass wants to unlock your vault";
 
 /// The application whose socket both sides use.
 pub const APP_ID: &str = env!("KP_APPROVAL_APP_ID");

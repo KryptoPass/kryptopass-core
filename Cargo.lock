@@ -1876,6 +1876,7 @@ dependencies = [
 name = "kp-approval"
 version = "0.1.0"
 dependencies = [
+ "kp-i18n",
  "kp-process",
  "libc",
  "zeroize",
@@ -2025,6 +2026,13 @@ dependencies = [
  "kp-memsec",
  "kp-template",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kp-i18n"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -2185,6 +2193,7 @@ name = "kp-pinentry"
 version = "0.1.0"
 dependencies = [
  "kp-approval",
+ "kp-i18n",
  "kp-process",
  "libc",
  "zeroize",

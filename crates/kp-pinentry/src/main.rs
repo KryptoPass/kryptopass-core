@@ -10,6 +10,7 @@ mod key_summary;
 mod locate;
 mod log;
 mod proxy;
+mod purpose;
 mod remote;
 
 use std::io::BufWriter;

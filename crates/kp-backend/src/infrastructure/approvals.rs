@@ -340,7 +340,7 @@ impl CallerFields {
     fn from_context(context: Option<CallerContext>, trusted: Option<&str>) -> Self {
         let mut fields = match context {
             Some(context) => Self {
-                requester: context.summary_with(crate::i18n::tr),
+                requester: context.message().to_string(),
                 action: approval_action(context.action),
                 risk: approval_risk(context.risk),
                 actor: context.actor,
