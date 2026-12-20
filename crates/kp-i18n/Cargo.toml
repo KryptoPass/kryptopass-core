@@ -1,0 +1,14 @@
+[package]
+name = "kp-i18n"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Translation with the KDE catalog conventions: messages, plurals, contexts and a gettext reader"
+
+[dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true
