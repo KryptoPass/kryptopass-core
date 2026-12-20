@@ -12,7 +12,7 @@ use std::sync::RwLock;
 
 use crate::kuit::plain;
 use crate::plural::Plural;
-use crate::{Message, Translator};
+use crate::{Argument, Message, Translator};
 
 /// Largest catalog file read.
 const MAX_CATALOG_BYTES: u64 = 32 * 1024 * 1024;
@@ -49,7 +49,7 @@ impl GettextCatalog {
             directories,
             loaded: RwLock::new(Loaded::default()),
         };
-        set_time_locale("");
+        set_process_locale("");
         catalog.load(&environment_languages());
         catalog
     }
@@ -97,8 +97,16 @@ impl GettextCatalog {
         if !valid {
             return;
         }
-        set_time_locale(locale);
+        set_process_locale(locale);
         self.load(&candidates(locale));
+    }
+
+    fn format_argument(&self, argument: &Argument) -> String {
+        match argument {
+            Argument::Text(text) => text.clone(),
+            Argument::Integer(value) => format_integer(*value),
+            Argument::Unsigned(value) => format_integer(i64::try_from(*value).unwrap_or(i64::MAX)),
+        }
     }
 
     fn load(&self, languages: &[String]) {
@@ -126,8 +134,9 @@ impl Translator for GettextCatalog {
             Some(context) => format!("{context}{CONTEXT_SEPARATOR}{}", message.text()),
             None => message.text().to_owned(),
         };
+        let format = |argument: &Argument| self.format_argument(argument);
         let Some(forms) = loaded.messages.get(&key) else {
-            return message.fill(&plain(message.template()));
+            return message.fill_with(&plain(message.template()), format);
         };
         let index = match (message.plural_text(), message.count()) {
             (Some(_), Some(count)) => loaded
@@ -142,8 +151,8 @@ impl Translator for GettextCatalog {
             .and_then(|index| forms.get(index))
             .filter(|form| !form.is_empty());
         match form {
-            Some(form) => message.fill(&plain(form)),
-            None => message.fill(&plain(message.template())),
+            Some(form) => message.fill_with(&plain(form), format),
+            None => message.fill_with(&plain(message.template()), format),
         }
     }
 
@@ -256,17 +265,99 @@ fn parse_catalog(bytes: &[u8]) -> Option<Loaded> {
     Some(loaded)
 }
 
-/// Sets the C library's date language; `""` takes the environment's.
-fn set_time_locale(locale: &str) {
+/// Sets the C library's date and number language; `""` takes the
+/// environment's.
+fn set_process_locale(locale: &str) {
     let Ok(locale) = CString::new(locale) else {
         return;
     };
-    // SAFETY: a valid NUL-terminated name. setlocale is process-wide: this
-    // catalog is meant for single-language processes that format dates on the
-    // thread that sets the language.
+    // SAFETY: a valid NUL-terminated name.
     unsafe {
         libc::setlocale(libc::LC_TIME, locale.as_ptr());
     }
+    // SAFETY: as above. setlocale is process-wide: this catalog is meant for
+    // single-language processes that format on the thread that sets it.
+    unsafe {
+        libc::setlocale(libc::LC_NUMERIC, locale.as_ptr());
+    }
+}
+
+/// A signed integer with the current locale's thousands separator.
+fn format_integer(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    // SAFETY: localeconv returns a static lconv valid until the next locale call.
+    let conversion = unsafe { libc::localeconv() };
+    if conversion.is_null() {
+        return value.to_string();
+    }
+    // SAFETY: `conversion` is non-null and points to the static lconv.
+    let separator_pointer = unsafe { (*conversion).thousands_sep };
+    // SAFETY: `conversion` is non-null and points to the static lconv.
+    let grouping_pointer = unsafe { (*conversion).grouping };
+    let separator = if separator_pointer.is_null() {
+        ""
+    } else {
+        // SAFETY: localeconv's separator is a NUL-terminated C string.
+        unsafe { std::ffi::CStr::from_ptr(separator_pointer) }
+            .to_str()
+            .unwrap_or("")
+    };
+    let grouping: Vec<u8> = if grouping_pointer.is_null() {
+        Vec::new()
+    } else {
+        let mut bytes = Vec::new();
+        for index in 0..64 {
+            // SAFETY: grouping is a NUL-terminated array of bytes; bounded index.
+            let pointer = unsafe { grouping_pointer.add(index) };
+            // SAFETY: `pointer` points inside the NUL-terminated grouping array.
+            let byte = unsafe { *pointer };
+            if byte == 0 {
+                break;
+            }
+            bytes.push(byte as u8);
+        }
+        bytes
+    };
+    let grouped = group_digits(&digits, separator, &grouping);
+    if value < 0 {
+        format!("-{grouped}")
+    } else {
+        grouped
+    }
+}
+
+/// Inserts `separator` every `grouping` digits, right to left. A group size
+/// of 0 or `CHAR_MAX` repeats the previous size or stops grouping, as
+/// `localeconv` defines.
+fn group_digits(digits: &str, separator: &str, grouping: &[u8]) -> String {
+    if separator.is_empty() || grouping.is_empty() {
+        return digits.to_owned();
+    }
+    let mut parts = Vec::new();
+    let mut end = digits.len();
+    let mut index = 0;
+    loop {
+        let raw = grouping.get(index).copied().unwrap_or(0);
+        if raw == u8::MAX {
+            break;
+        }
+        let size = if raw == 0 {
+            grouping.get(index.wrapping_sub(1)).copied().unwrap_or(0)
+        } else {
+            raw
+        };
+        let size = usize::from(size);
+        if size == 0 || end <= size {
+            break;
+        }
+        let start = end - size;
+        parts.push(&digits[start..end]);
+        end = start;
+        index += 1;
+    }
+    parts.push(&digits[..end]);
+    parts.reverse();
+    parts.join(separator)
 }
 
 /// `13 dic 2026` in the date language, or ISO when it cannot be formatted.

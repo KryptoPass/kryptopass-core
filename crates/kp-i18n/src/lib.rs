@@ -179,6 +179,17 @@ impl Message {
         self
     }
 
+    /// The message with `arguments` for its placeholders, in order.
+    #[must_use]
+    pub fn args<I>(mut self, arguments: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<Argument>,
+    {
+        self.arguments.extend(arguments.into_iter().map(Into::into));
+        self
+    }
+
     pub fn context(&self) -> Option<&str> {
         self.context.as_deref()
     }
@@ -220,6 +231,12 @@ impl Message {
     /// `template` (a translation of this message) with the arguments in its
     /// placeholders. For engines that translate the template themselves.
     pub fn fill(&self, template: &str) -> String {
+        self.fill_with(template, |argument| argument.to_string())
+    }
+
+    /// Like [`Self::fill`], formatting each argument with `format`; engines
+    /// without a locale-aware number formatter use it to localize digits.
+    pub fn fill_with(&self, template: &str, format: impl Fn(&Argument) -> String) -> String {
         let mut output = String::with_capacity(template.len());
         let mut rest = template;
         while let Some(start) = rest.find('%') {
@@ -233,7 +250,7 @@ impl Message {
                 .and_then(|index| self.arguments.get(index));
             match argument {
                 Some(argument) => {
-                    output.push_str(&argument.to_string());
+                    output.push_str(&format(argument));
                     rest = &rest[digits..];
                 }
                 None => output.push('%'),

@@ -215,3 +215,16 @@ fn malformed_language_names_are_ignored() {
         "Desbloquear"
     );
 }
+
+#[test]
+fn integers_follow_the_locale_grouping() {
+    use super::group_digits;
+    assert_eq!(group_digits("1234567", ".", &[3]), "1.234.567");
+    assert_eq!(group_digits("1234567", ",", &[3, 2]), "12,34,567");
+    assert_eq!(group_digits("1234567", " ", &[3, 0]), "1 234 567");
+    assert_eq!(group_digits("1234567", ".", &[3, 255]), "1234.567");
+    assert_eq!(group_digits("1234", ".", &[3, 255]), "1.234");
+    assert_eq!(group_digits("12", ".", &[3]), "12");
+    assert_eq!(group_digits("1234567", "", &[3]), "1234567");
+    assert_eq!(group_digits("1234567", ".", &[]), "1234567");
+}
