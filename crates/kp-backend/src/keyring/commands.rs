@@ -1,5 +1,6 @@
 //! Plain Rust commands for the local OpenPGP keyring.
 
+use kryptopass_i18n::i18n;
 use kryptopass_openpgp::{KeyInfo, Keyring};
 
 pub use super::request::OperationOutcome;
@@ -19,7 +20,7 @@ pub fn list_keys() -> Result<Vec<KeyInfo>, String> {
 /// Signs a fixed probe message with one specific key so the agent asks for that key's passphrase.
 pub fn probe_agent_for(fingerprint: &str) -> Result<(), String> {
     let fingerprint = kryptopass_openpgp::Fingerprint::parse(fingerprint)
-        .map_err(|_| crate::i18n::tr("The key's fingerprint is not valid."))?;
+        .map_err(|_| i18n!("The key's fingerprint is not valid."))?;
     Keyring::system()
         .probe_agent_for(&fingerprint)
         .map_err(|error| super::errors::describe(&error))
@@ -57,5 +58,5 @@ pub fn availability() -> Result<String, String> {
         }
         Ok(serde_json::Value::Object(records).to_string())
     };
-    read().map_err(|_| crate::i18n::tr("Where each key is available could not be checked."))
+    read().map_err(|_| i18n!("Where each key is available could not be checked."))
 }

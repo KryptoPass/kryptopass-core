@@ -5,8 +5,6 @@ use kryptopass_import::{
 };
 use serde_json::{Value, json};
 
-use crate::i18n::tr as text;
-
 const SYNTHETIC_INFO: ImporterInfo = ImporterInfo {
     id: "org.kryptopass.importer.synthetic",
     name: "Synthetic Importer",
@@ -90,6 +88,11 @@ fn catalog(importers: impl IntoIterator<Item = SyntheticImporter>) -> Result<Vec
         registry.register(Box::new(importer))?;
     }
     Ok(serde_json::from_str(&super::json_for_registry(&registry)?)?)
+}
+
+/// The test runs without a translator, so texts are the English source.
+fn text(source: &str) -> String {
+    source.to_owned()
 }
 
 fn expected_capabilities(statuses: &[(&str, &str)]) -> Value {

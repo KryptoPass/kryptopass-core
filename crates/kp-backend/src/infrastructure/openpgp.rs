@@ -919,9 +919,9 @@ fn encrypt_bounded_in_context(
                 detail = %detail,
                 "OpenPGP encryption refused: the key is here with its private part but GnuPG does not trust it as the user's own"
             );
-            let message = crate::i18n::trf(
+            let message = kryptopass_i18n::i18n!(
                 "GnuPG cannot encrypt with key %1 because it is not marked as yours. Open it in Keys and choose “Mark as Mine”.",
-                std::slice::from_ref(fingerprint),
+                fingerprint.clone(),
             );
             anyhow::anyhow!("{message}")
         } else {

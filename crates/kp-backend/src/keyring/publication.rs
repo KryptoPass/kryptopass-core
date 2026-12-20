@@ -1,6 +1,7 @@
 //! Explicit public-key publication over HTTPS HKP. Retrieval never imports into the keyring.
 use super::catalog;
 use anyhow::{Context, Result, bail};
+use kryptopass_i18n::ki18n;
 use kryptopass_openpgp::{Fingerprint, Keyring};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -38,7 +39,7 @@ fn origin(server: &str) -> Result<url::Url> {
         || url.fragment().is_some()
         || url.path() != "/"
     {
-        bail!(crate::i18n::tr_noop(
+        bail!(ki18n!(
             "To publish or check, use an HTTPS or HKPS server without a path or credentials."
         ));
     }
@@ -49,9 +50,7 @@ pub fn run(fingerprint: &str, server: &str, upload: bool) -> Result<catalog::Cat
     let origin = origin(server)?;
     let public = Keyring::system().public_key_armored(&fingerprint)?;
     if public.len() > 1024 * 1024 {
-        bail!(crate::i18n::tr_noop(
-            "The public key exceeds the 1 MiB publishing limit."
-        ));
+        bail!(ki18n!("The public key exceeds the 1 MiB publishing limit."));
     }
     let digest = format!("{:x}", Sha256::digest(public.as_bytes()));
     let client = reqwest::blocking::Client::builder()
@@ -68,16 +67,12 @@ pub fn run(fingerprint: &str, server: &str, upload: bool) -> Result<catalog::Cat
             return Ok(Observation::Missing);
         }
         if !response.status().is_success() {
-            bail!(crate::i18n::tr_noop(
-                "The server could not complete the lookup."
-            ));
+            bail!(ki18n!("The server could not complete the lookup."));
         }
         let mut bytes = Vec::new();
         response.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > 1024 * 1024 {
-            bail!(crate::i18n::tr_noop(
-                "The server's response exceeds the allowed limit."
-            ));
+            bail!(ki18n!("The server's response exceeds the allowed limit."));
         }
         let mut context = gpgme::Context::from_protocol(gpgme::Protocol::OpenPgp)?;
         let mut data = gpgme::Data::from_bytes(bytes)?;
@@ -86,16 +81,14 @@ pub fn run(fingerprint: &str, server: &str, upload: bool) -> Result<catalog::Cat
         for key in keys {
             let key = key?;
             if key.has_secret() {
-                bail!(crate::i18n::tr_noop(
-                    "The server did not return a valid public key."
-                ));
+                bail!(ki18n!("The server did not return a valid public key."));
             }
             if key.fingerprint().ok() == Some(fingerprint.as_str()) {
                 found = true;
             }
         }
         if !found {
-            bail!(crate::i18n::tr_noop(
+            bail!(ki18n!(
                 "The response does not contain the requested identity."
             ));
         }
@@ -109,7 +102,7 @@ pub fn run(fingerprint: &str, server: &str, upload: bool) -> Result<catalog::Cat
             .map_err(anyhow::Error::from)
             .and_then(|response| {
                 if !response.status().is_success() {
-                    bail!(crate::i18n::tr_noop(
+                    bail!(ki18n!(
                         "The server did not accept the publication. You can try again."
                     ));
                 }
@@ -145,10 +138,10 @@ pub fn run(fingerprint: &str, server: &str, upload: bool) -> Result<catalog::Cat
             None => {}
         }
         Ok(())
-    }).context(crate::i18n::tr_noop("The online operation finished, but its local state could not be saved. Check the server before repeating it."))?;
+    }).context(ki18n!("The online operation finished, but its local state could not be saved. Check the server before repeating it."))?;
     match result {
         Ok(_) => Ok(catalog),
-        Err(_) => bail!(crate::i18n::tr_noop(
+        Err(_) => bail!(ki18n!(
             "The operation with the server could not be completed. Check the connection and try again."
         )),
     }

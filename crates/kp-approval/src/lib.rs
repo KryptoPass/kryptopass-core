@@ -26,10 +26,6 @@ use kryptopass_i18n::{Message, ki18n};
 /// only learns "verified", can name it too.
 pub const TRUSTED_UNLOCK: Message = ki18n!("KryptoPass wants to unlock your vault");
 
-/// [`TRUSTED_UNLOCK`]'s English source, for the backend until it moves to
-/// `kp-i18n`; translated there by the same, context-free entry.
-pub const TRUSTED_UNLOCK_LABEL: &str = "KryptoPass wants to unlock your vault";
-
 /// The application whose socket both sides use.
 pub const APP_ID: &str = env!("KP_APPROVAL_APP_ID");
 

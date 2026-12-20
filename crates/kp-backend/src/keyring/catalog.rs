@@ -1,5 +1,6 @@
 //! Device-local organization. These records never grant OpenPGP trust or permissions.
 use anyhow::{Context, Result, bail};
+use kryptopass_i18n::ki18n;
 use kryptopass_openpgp::{Fingerprint, KeyInfo};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -142,7 +143,7 @@ pub(super) fn update(edit: impl FnOnce(&mut Catalog) -> Result<()>) -> Result<Ca
 fn label(value: String) -> Result<String> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > 160 || value.chars().any(char::is_control) {
-        bail!(crate::i18n::tr_noop(
+        bail!(ki18n!(
             "Enter a name of 1 to 160 characters, without line breaks."
         ));
     }
@@ -168,7 +169,7 @@ fn assign_keys(
             .and_then(|identity| identity.own)
             .unwrap_or_else(|| has_secret(fingerprint));
         if own {
-            bail!(crate::i18n::tr_noop(
+            bail!(ki18n!(
                 "Your own identity is not assigned to another person."
             ));
         }
@@ -192,8 +193,8 @@ fn key<'a>(keys: &'a [KeyInfo], fingerprint: &str) -> Result<&'a KeyInfo> {
     let fingerprint = Fingerprint::parse(fingerprint)?;
     keys.iter()
         .find(|key| key.fingerprint == fingerprint)
-        .context(crate::i18n::tr_noop(
-            "The identity is no longer in the keyring. Refresh the list.",
+        .context(ki18n!(
+            "The identity is no longer in the keyring. Refresh the list."
         ))
 }
 pub fn now() -> u64 {
@@ -204,9 +205,7 @@ pub fn now() -> u64 {
 }
 pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
     if request.len() > 16 * 1024 {
-        bail!(crate::i18n::tr_noop(
-            "The request exceeds the allowed size."
-        ));
+        bail!(ki18n!("The request exceeds the allowed size."));
     }
     let edit: Edit = serde_json::from_str(request)?;
     update(|catalog| {
@@ -220,13 +219,13 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
             } => {
                 let key = key(keys, &fingerprint)?;
                 if own && person.is_some() {
-                    bail!(crate::i18n::tr_noop(
+                    bail!(ki18n!(
                         "Your own identity is not assigned to another person."
                     ));
                 }
                 if let Some(id) = &person {
                     if !catalog.people.contains_key(id) {
-                        bail!(crate::i18n::tr_noop("Select an existing person."));
+                        bail!(ki18n!("Select an existing person."));
                     }
                 }
                 let identity = catalog
@@ -252,13 +251,11 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
             } => {
                 let id = match id {
                     Some(id) if catalog.people.contains_key(&id) => id,
-                    Some(_) => bail!(crate::i18n::tr_noop("The person no longer exists.")),
+                    Some(_) => bail!(ki18n!("The person no longer exists.")),
                     None => uuid::Uuid::new_v4().to_string(),
                 };
                 if fingerprints.len() > MAX_PERSON_KEYS {
-                    bail!(crate::i18n::tr_noop(
-                        "The request exceeds the allowed size."
-                    ));
+                    bail!(ki18n!("The request exceeds the allowed size."));
                 }
                 let assigned = fingerprints
                     .iter()
@@ -297,7 +294,7 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
                     .subkeys
                     .iter()
                     .find(|subkey| subkey.fingerprint.as_ref() == Some(&target))
-                    .context(crate::i18n::tr_noop("Select a key of this identity."))?;
+                    .context(ki18n!("Select a key of this identity."))?;
                 let compatible = match purpose {
                     Purpose::Encrypt => subkey.can_encrypt,
                     Purpose::Sign => subkey.can_sign,
@@ -314,16 +311,14 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
                     || subkey.disabled
                     || subkey.invalid
                 {
-                    bail!(crate::i18n::tr_noop(
-                        "The key is not available for that use."
-                    ));
+                    bail!(ki18n!("The key is not available for that use."));
                 }
                 let identity = catalog
                     .identities
                     .entry(key.fingerprint.to_string())
                     .or_default();
                 if identity.uses.len() >= 128 {
-                    bail!(crate::i18n::tr_noop("This identity already has 128 uses."));
+                    bail!(ki18n!("This identity already has 128 uses."));
                 }
                 identity.uses.push(KeyUse {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -353,7 +348,7 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
                     .iter()
                     .any(|subkey| subkey.fingerprint.as_ref() == Some(&target))
                 {
-                    bail!(crate::i18n::tr_noop("Select a key of this identity."));
+                    bail!(ki18n!("Select a key of this identity."));
                 }
                 let name = if name.trim().is_empty() {
                     None
@@ -386,7 +381,7 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
                     .entry(key.fingerprint.to_string())
                     .or_default();
                 if verified && (key.revoked || key.expired || key.invalid || key.disabled) {
-                    bail!(crate::i18n::tr_noop("The identity is not currently valid."));
+                    bail!(ki18n!("The identity is not currently valid."));
                 }
                 identity.verified_at = verified.then(now);
                 identity.verified_user_ids = if verified {

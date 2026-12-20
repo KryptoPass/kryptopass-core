@@ -358,5 +358,6 @@ macro_rules! i18ncp {
 }
 
 #[cfg(test)]
+#[path = "lib_tests.rs"]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

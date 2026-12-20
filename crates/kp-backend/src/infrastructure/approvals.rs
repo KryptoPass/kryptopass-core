@@ -6,6 +6,7 @@
 //! works while the vault is locked and keeps a vault unlock (which goes through
 //! gpg-agent and the pinentry) from waiting on itself.
 
+use kryptopass_i18n::Message;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -36,10 +37,9 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
-    /// English source text; translated where it is shown.
-    fn label(self) -> &'static str {
+    fn label(self) -> Message {
         match self {
-            Self::UnlockVault => kryptopass_approval::TRUSTED_UNLOCK_LABEL,
+            Self::UnlockVault => kryptopass_approval::TRUSTED_UNLOCK,
         }
     }
 }
@@ -117,7 +117,7 @@ impl Drop for TokenGuard {
 /// The label to show when `user_data` matches an in-flight token for `key`,
 /// consuming it. Returns `None` for a missing, expired, mismatched or reused
 /// token, which keeps the caller as the inspected process instead.
-fn take_token(user_data: Option<&str>, key: Option<&str>) -> Option<&'static str> {
+fn take_token(user_data: Option<&str>, key: Option<&str>) -> Option<Message> {
     let user_data = user_data.filter(|value| !value.is_empty())?;
     let keygrip = key.and_then(keygrip_of)?;
     let now = Instant::now();
@@ -205,8 +205,9 @@ fn handle(request: Request, waiting: &dyn Fn() -> bool) -> Decision {
     let context = request.owner.as_deref().and_then(inspect_owner);
     // A verified nonce means KryptoPass itself launched this `gpg`. Identify
     // only peeks at it; a retry is answered locally and must not burn it.
-    let trusted_label: Option<&'static str> = if request.kind == Kind::Identify {
-        peek_token(request.user_data.as_deref(), request.key.as_deref()).then_some("KryptoPass")
+    let trusted_label: Option<Message> = if request.kind == Kind::Identify {
+        peek_token(request.user_data.as_deref(), request.key.as_deref())
+            .then_some(kryptopass_approval::TRUSTED_UNLOCK)
     } else if request.retry {
         None
     } else {
@@ -337,7 +338,7 @@ impl CallerFields {
         }
     }
 
-    fn from_context(context: Option<CallerContext>, trusted: Option<&str>) -> Self {
+    fn from_context(context: Option<CallerContext>, trusted: Option<Message>) -> Self {
         let mut fields = match context {
             Some(context) => Self {
                 requester: context.message().to_string(),
@@ -350,7 +351,7 @@ impl CallerFields {
             None => Self::empty(),
         };
         if let Some(label) = trusted {
-            fields.requester = crate::i18n::tr(label);
+            fields.requester = label.to_string();
             fields.actor = "KryptoPass".to_owned();
         }
         fields
@@ -391,7 +392,7 @@ fn approval_risk(risk: RiskLevel) -> ApprovalRisk {
 fn build_ask(
     request: &Request,
     context: Option<CallerContext>,
-    trusted: Option<&str>,
+    trusted: Option<Message>,
 ) -> ApprovalAsk {
     let CallerFields {
         requester,
@@ -447,7 +448,7 @@ mod tests {
         let value = guard.value().to_owned();
         assert_eq!(
             take_token(Some(&value), Some(&key(&grip('a')))),
-            Some(kryptopass_approval::TRUSTED_UNLOCK_LABEL)
+            Some(kryptopass_approval::TRUSTED_UNLOCK)
         );
         assert_eq!(take_token(Some(&value), Some(&key(&grip('a')))), None);
     }
@@ -518,8 +519,11 @@ mod tests {
             process_chain: vec!["gpg".to_owned()],
             pid: 1,
         };
-        let trusted = CallerFields::from_context(Some(context.clone()), Some("KryptoPass"));
-        assert_eq!(trusted.requester, "KryptoPass");
+        let trusted = CallerFields::from_context(
+            Some(context.clone()),
+            Some(kryptopass_approval::TRUSTED_UNLOCK),
+        );
+        assert_eq!(trusted.requester, "KryptoPass wants to unlock your vault");
         assert_eq!(trusted.actor, "KryptoPass");
         assert_eq!(trusted.action, ApprovalAction::GpgDecrypt);
         assert_eq!(trusted.target, "project");

@@ -1,6 +1,7 @@
 //! Public importer metadata projected for QML and the native file chooser.
 
 use anyhow::Result;
+use kryptopass_i18n::{i18n, ki18n};
 use kryptopass_import::{EncryptionSupport, EntryType, FeatureSupport, ImporterRegistry};
 use serde::Serialize;
 
@@ -42,22 +43,16 @@ fn json_for_registry(registry: &ImporterRegistry) -> Result<String> {
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut capabilities: Vec<_> = [
-                (crate::i18n::tr_noop("Folders"), features.folders),
-                (
-                    crate::i18n::tr_noop("Folder descriptions"),
-                    features.folder_descriptions,
-                ),
-                (crate::i18n::tr_noop("Favorites"), features.favorites),
-                (crate::i18n::tr_noop("Trash"), features.trash),
-                (crate::i18n::tr_noop("Original dates"), features.timestamps),
-                (
-                    crate::i18n::tr_noop("Additional fields"),
-                    features.additional_fields,
-                ),
+                (ki18n!("Folders"), features.folders),
+                (ki18n!("Folder descriptions"), features.folder_descriptions),
+                (ki18n!("Favorites"), features.favorites),
+                (ki18n!("Trash"), features.trash),
+                (ki18n!("Original dates"), features.timestamps),
+                (ki18n!("Additional fields"), features.additional_fields),
             ]
             .into_iter()
             .map(|(label, supported)| Capability {
-                label: crate::i18n::tr(label),
+                label: label.to_string(),
                 support: if supported {
                     "supported"
                 } else {
@@ -67,16 +62,13 @@ fn json_for_registry(registry: &ImporterRegistry) -> Result<String> {
             .collect();
             capabilities.extend(
                 [
-                    ("Passkeys", features.passkeys),
-                    (
-                        crate::i18n::tr_noop("Autofill rules"),
-                        features.autofill_rules,
-                    ),
-                    (crate::i18n::tr_noop("Attachments"), features.attachments),
+                    (ki18n!("Passkeys"), features.passkeys),
+                    (ki18n!("Autofill rules"), features.autofill_rules),
+                    (ki18n!("Attachments"), features.attachments),
                 ]
                 .into_iter()
                 .map(|(label, support)| Capability {
-                    label: crate::i18n::tr(label),
+                    label: label.to_string(),
                     support: match support {
                         FeatureSupport::Supported => "supported",
                         FeatureSupport::ReferenceOnly => "reference",
@@ -85,7 +77,7 @@ fn json_for_registry(registry: &ImporterRegistry) -> Result<String> {
                 }),
             );
             capabilities.push(Capability {
-                label: crate::i18n::tr("Encrypted files"),
+                label: i18n!("Encrypted files"),
                 support: if registered.decryption_available {
                     "supported"
                 } else {
@@ -108,12 +100,12 @@ fn json_for_registry(registry: &ImporterRegistry) -> Result<String> {
                 formats: info.formats.iter().map(|format| format.extension).collect(),
                 file_filters: vec![
                     format!("{} ({patterns})", info.name),
-                    crate::i18n::tr("All files (*)"),
+                    i18n!("All files (*)"),
                 ],
                 entry_types: features
                     .entry_types
                     .iter()
-                    .map(|kind| crate::i18n::tr(entry_type_label(*kind)))
+                    .map(|kind| entry_type_label(*kind).to_string())
                     .collect(),
                 capabilities,
                 decryption_available: registered.decryption_available,
@@ -125,18 +117,18 @@ fn json_for_registry(registry: &ImporterRegistry) -> Result<String> {
     Ok(serde_json::to_string(&descriptions)?)
 }
 
-pub fn entry_type_label(kind: EntryType) -> &'static str {
+pub fn entry_type_label(kind: EntryType) -> kryptopass_i18n::Message {
     match kind {
-        EntryType::Login => "Logins",
-        EntryType::Note => crate::i18n::tr_noop("Notes"),
-        EntryType::Alias => crate::i18n::tr_noop("Alias"),
-        EntryType::Card => crate::i18n::tr_noop("Cards"),
-        EntryType::Identity => crate::i18n::tr_noop("Identities"),
-        EntryType::Custom => crate::i18n::tr_noop("Custom items"),
-        EntryType::Wifi => crate::i18n::tr_noop("Wi-Fi networks"),
-        EntryType::SshKey => crate::i18n::tr_noop("SSH keys"),
-        EntryType::Totp => crate::i18n::tr_noop("TOTP authenticators"),
-        EntryType::License => crate::i18n::tr_noop("Licenses"),
+        EntryType::Login => ki18n!("Logins"),
+        EntryType::Note => ki18n!("Notes"),
+        EntryType::Alias => ki18n!("Alias"),
+        EntryType::Card => ki18n!("Cards"),
+        EntryType::Identity => ki18n!("Identities"),
+        EntryType::Custom => ki18n!("Custom items"),
+        EntryType::Wifi => ki18n!("Wi-Fi networks"),
+        EntryType::SshKey => ki18n!("SSH keys"),
+        EntryType::Totp => ki18n!("TOTP authenticators"),
+        EntryType::License => ki18n!("Licenses"),
     }
 }
 
