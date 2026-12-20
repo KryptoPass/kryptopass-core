@@ -6,6 +6,7 @@
 mod assuan;
 mod fallback;
 mod i18n;
+mod key_summary;
 mod locate;
 mod log;
 mod proxy;

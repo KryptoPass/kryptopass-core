@@ -32,7 +32,8 @@ pub fn init() {
 }
 
 /// `OPTION lc-messages=<locale>` from gpg-agent: the language of the person
-/// who started the operation. Malformed names are ignored.
+/// who started the operation, used for texts and dates. Malformed names are
+/// ignored.
 pub fn set_messages_locale(locale: &str) {
     let valid = !locale.is_empty()
         && locale.len() <= MAX_LOCALE
@@ -48,6 +49,39 @@ pub fn set_messages_locale(locale: &str) {
         unsafe {
             libc::setlocale(libc::LC_MESSAGES, locale.as_ptr());
         }
+        // SAFETY: as above; dates are formatted on the same thread.
+        unsafe {
+            libc::setlocale(libc::LC_TIME, locale.as_ptr());
+        }
+    }
+}
+
+/// A date as people read it in the current language (`13 dic 2026`), or ISO
+/// when the C library cannot format it.
+pub fn natural_date(year: i32, month: u32, day: u32) -> String {
+    let iso = format!("{year:04}-{month:02}-{day:02}");
+    let (Ok(month), Ok(day)) = (i32::try_from(month), i32::try_from(day)) else {
+        return iso;
+    };
+    // SAFETY: `tm` holds only integers and a pointer, for which all-zero bytes are valid.
+    let mut time: libc::tm = unsafe { std::mem::zeroed() };
+    time.tm_year = year - 1900;
+    time.tm_mon = month - 1;
+    time.tm_mday = day;
+    let mut buffer = [0_u8; 64];
+    // SAFETY: the buffer is writable for its whole length, the format is
+    // NUL-terminated and `time` is initialized; strftime writes at most `len` bytes.
+    let written = unsafe {
+        libc::strftime(
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            c"%e %b %Y".as_ptr(),
+            &raw const time,
+        )
+    };
+    match buffer.get(..written) {
+        Some(bytes) if written > 0 => String::from_utf8_lossy(bytes).trim().to_owned(),
+        _ => iso,
     }
 }
 
