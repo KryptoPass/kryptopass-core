@@ -7,7 +7,8 @@
 //! challenge is decrypted to prove the imported key works. Errors carry static
 //! descriptions only; no key bytes, user IDs or plaintext leave this module.
 
-use super::{BoundedWriter, open_context};
+use super::bounded::BoundedWriter;
+use super::engine::open_context;
 use gpgme::Data;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -275,13 +276,13 @@ pub fn decrypt_challenge(
             "the challenge was not decrypted by the offered key",
         ));
     }
-    if plaintext.bytes.len() != CHALLENGE_BYTES {
+    if plaintext.as_slice().len() != CHALLENGE_BYTES {
         return Err(InboundKeyError::verify(
             "challenge plaintext has the wrong size",
         ));
     }
     // BoundedWriter wipes the plaintext when dropped.
-    Ok(Sha256::digest(&plaintext.bytes).into())
+    Ok(Sha256::digest(plaintext.as_slice()).into())
 }
 
 /// Returns `(tag, body, next_offset)` for one definite-length packet.
