@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use zeroize::Zeroizing;
 
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{DeserializeDict, SerializeDict, Type};
+use zbus::zvariant::{DeserializeDict, SerializeDict, Type, as_value};
 
 /// Well-known name of the vault owner.
 pub const BUS_NAME: &str = "org.kryptopass.Vault";
@@ -29,6 +29,8 @@ pub const OBJECT_PATH: &str = "/org/kryptopass/Vault";
 
 /// Longest search text `Window.Search` accepts, in characters.
 const MAX_QUERY_CHARS: usize = 256;
+/// Longest XDG activation token `Window.SetActivationToken` accepts.
+const MAX_ACTIVATION_TOKEN_BYTES: usize = 256;
 
 /// Largest icon edge an owner sends for a result; KRunner accepts up to 2048.
 pub const MAX_ICON_DIMENSION: u32 = 64;
@@ -49,6 +51,8 @@ pub enum Action {
     ShowDevices,
     Lock,
     RequestUnlock,
+    /// XDG activation token the next window activation should use.
+    ActivationToken(String),
     SyncNow(String),
     /// An approval appeared or ended; the owner shows the oldest one.
     ApprovalsChanged,
@@ -69,6 +73,7 @@ impl Action {
             Action::ShowDevices => "showDevices",
             Action::Lock => "lock",
             Action::RequestUnlock => "requestUnlock",
+            Action::ActivationToken(_) => "activationToken",
             Action::SyncNow(_) => "syncNow",
             Action::ApprovalsChanged => "approvalsChanged",
             Action::ShowApproval(_) => "showApproval",
@@ -79,7 +84,10 @@ impl Action {
     /// The text argument, if the action has one.
     pub fn argument(&self) -> &str {
         match self {
-            Action::Search(text) | Action::SyncNow(text) | Action::ShowApproval(text) => text,
+            Action::Search(text)
+            | Action::ActivationToken(text)
+            | Action::SyncNow(text)
+            | Action::ShowApproval(text) => text,
             _ => "",
         }
     }
@@ -96,9 +104,9 @@ pub trait Host: Send + Sync + 'static {
 
 /// Read access to the open vault. Called on a blocking thread.
 pub trait Vault: Send + Sync + 'static {
-    /// Items whose title or indexed fields match `query`; an empty query
-    /// lists everything. At most `limit`.
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<Item>, VaultError>;
+    /// Items whose title or indexed fields match `query`, best first; an
+    /// empty query lists everything.
+    fn search(&self, query: &str, options: &SearchOptions) -> Result<Vec<Item>, VaultError>;
     fn get(&self, id: &str) -> Result<Item, VaultError>;
     /// The item's normalized icon: a theme name or bounded RGBA pixels.
     fn icon(&self, id: &str) -> Result<Icon, VaultError>;
@@ -120,6 +128,40 @@ impl From<VaultError> for Error {
             VaultError::Locked => Error::Locked("vault".into()),
             VaultError::NotFound => Error::NotFound("item".into()),
             VaultError::Unavailable => Error::Busy("vault".into()),
+        }
+    }
+}
+
+/// Most items one `Items.Search` returns.
+pub const MAX_SEARCH_RESULTS: u32 = 50;
+
+/// How `Items.Search` looks, as `a{sv}`: a missing key keeps its default and
+/// an unknown one is ignored, so options can be added without breaking callers.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Type)]
+#[zvariant(signature = "a{sv}")]
+#[serde(default)]
+pub struct SearchOptions {
+    /// At most this many items, from 1 to [`MAX_SEARCH_RESULTS`].
+    #[serde(with = "as_value")]
+    pub limit: u32,
+    /// Leave out items without a field to copy, before `limit` applies.
+    #[serde(with = "as_value")]
+    pub copyable: bool,
+    /// Folder names match too.
+    #[serde(with = "as_value")]
+    pub folders: bool,
+    /// Names of the item types match too.
+    #[serde(with = "as_value")]
+    pub kinds: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            limit: MAX_SEARCH_RESULTS,
+            copyable: false,
+            folders: false,
+            kinds: false,
         }
     }
 }
@@ -399,6 +441,21 @@ impl Window {
             return Err(Error::InvalidArgument("query".into()));
         }
         self.shared.dispatch(Action::Search(query));
+        Ok(())
+    }
+
+    /// Level 0. Lets the window this caller is about to cause (unlock,
+    /// approval) take the focus on Wayland. The compositor validates the
+    /// token, so a made-up one has no effect.
+    fn set_activation_token(&self, token: String) -> Result<(), Error> {
+        if token.is_empty()
+            || token.len() > MAX_ACTIVATION_TOKEN_BYTES
+            || !token.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            tracing::warn!(phase = "bus", reason = "token", "activation token refused");
+            return Err(Error::InvalidArgument("token".into()));
+        }
+        self.shared.dispatch(Action::ActivationToken(token));
         Ok(())
     }
 

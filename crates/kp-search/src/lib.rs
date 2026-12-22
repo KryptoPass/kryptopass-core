@@ -8,10 +8,12 @@
 mod arena;
 mod index;
 mod normalize;
+mod rank;
 mod session;
 
 pub use index::{CatalogRecord, Coverage, Index, Limits, MemoryUsage, RecordId, RecordKey};
 pub use normalize::Projection;
+pub use rank::{Label, TitleMatch, TitleRanker, query_words, sort_key};
 pub use session::{SearchSession, SearchSource};
 
 /// Payload-free failures: caller diagnostics must never include a private value.

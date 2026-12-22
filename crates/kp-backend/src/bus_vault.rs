@@ -5,37 +5,20 @@
 //! only login items (the fillable ones) expose fields to copy.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kryptopass_app::{AppVault, Candidate};
-use kryptopass_bus::{ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item, VaultError};
+use kryptopass_bus::{ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item, SearchOptions, VaultError};
 use kryptopass_core::vault::ItemMeta;
 use kryptopass_core::{EntryIcon, FolderId, SecretId};
 use zeroize::Zeroizing;
 
 use crate::infrastructure::entry_icons;
-use crate::search::{self, VaultSearchSession};
+use crate::search::{self, SearchScope};
 use crate::vault_access;
 
-pub struct BusVault {
-    // Kept attached so the content index is built before the first search.
-    index: Option<Arc<VaultSearchSession>>,
-}
-
-impl BusVault {
-    pub fn new() -> Self {
-        Self {
-            index: search::attach(),
-        }
-    }
-}
-
-impl Default for BusVault {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+#[derive(Default)]
+pub struct BusVault;
 
 fn open() -> Result<AppVault, VaultError> {
     if !search::is_unlocked() {
@@ -56,27 +39,8 @@ fn listed(vault: &AppVault) -> Result<Vec<ItemMeta>, VaultError> {
         .collect())
 }
 
-/// `Parent/Child` for every folder.
 fn folder_paths(vault: &AppVault) -> HashMap<FolderId, String> {
-    let folders = vault.list_folders().unwrap_or_default();
-    let by_id: HashMap<FolderId, _> = folders.iter().map(|folder| (folder.id, folder)).collect();
-    folders
-        .iter()
-        .map(|folder| {
-            let mut names = vec![folder.name.clone()];
-            let mut parent = folder.parent_id;
-            // Bounded: a corrupt cycle cannot loop forever.
-            for _ in 0..32 {
-                let Some(next) = parent.and_then(|id| by_id.get(&id)) else {
-                    break;
-                };
-                names.push(next.name.clone());
-                parent = next.parent_id;
-            }
-            names.reverse();
-            (folder.id, names.join("/"))
-        })
-        .collect()
+    search::folder_paths(&vault.list_folders().unwrap_or_default())
 }
 
 fn candidate(vault: &AppVault, meta: &ItemMeta) -> Option<Candidate> {
@@ -205,35 +169,41 @@ fn parse_id(id: &str) -> Result<SecretId, VaultError> {
 }
 
 impl kryptopass_bus::Vault for BusVault {
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<Item>, VaultError> {
+    fn search(&self, query: &str, options: &SearchOptions) -> Result<Vec<Item>, VaultError> {
         let vault = open()?;
-        let items = listed(&vault)?;
-        let needle = query.trim().to_lowercase();
-        let mut chosen: Vec<&ItemMeta> = items
-            .iter()
-            .filter(|meta| needle.is_empty() || meta.state.title.to_lowercase().contains(&needle))
-            .collect();
-        // Usernames, addresses and notes are in the protected content index.
-        if !needle.is_empty()
-            && let Some(index) = &self.index
-            && let Ok(records) = index.search(query.trim())
-        {
-            for record in records {
-                let id = SecretId(uuid::Uuid::from_bytes(record));
-                if let Some(meta) = items.iter().find(|meta| meta.id == id)
-                    && !chosen.iter().any(|known| known.id == id)
-                {
-                    chosen.push(meta);
-                }
-            }
-        }
-        chosen.truncate(limit);
+        let search = search::vault_search();
+        // Also catches a change nobody announced.
+        let items = search.refresh(&vault, "bus").map_err(|error| {
+            tracing::warn!(phase = "bus", error = %format!("{error:#}"), "vault list not read");
+            VaultError::Unavailable
+        })?;
+        let chosen = search.ranked(
+            &vault,
+            query,
+            SearchScope {
+                folders: options.folders,
+                kinds: options.kinds,
+            },
+            items.iter().filter(|meta| !meta.state.trashed),
+        );
+        let matched = chosen.len();
         let folders = folder_paths(&vault);
         let logins = kryptopass_app::candidates(&vault).unwrap_or_default();
-        Ok(chosen
+        let found: Vec<Item> = chosen
             .into_iter()
             .map(|meta| summary(&vault, meta, &folders, &logins))
-            .collect())
+            .filter(|item| !options.copyable || !item.fields.is_empty())
+            .take(usize::try_from(options.limit).unwrap_or(usize::MAX))
+            .collect();
+        tracing::debug!(
+            phase = "bus",
+            listed = items.len(),
+            matched,
+            returned = found.len(),
+            ?options,
+            "vault search"
+        );
+        Ok(found)
     }
 
     fn get(&self, id: &str) -> Result<Item, VaultError> {

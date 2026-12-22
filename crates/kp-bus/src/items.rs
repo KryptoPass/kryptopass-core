@@ -12,12 +12,13 @@ use zbus::object_server::SignalEmitter;
 
 use crate::caller::Caller;
 use crate::policy::{MAX_PENDING, Pending, now, record_delivery};
-use crate::{Action, Answer, Approval, Error, Icon, Item, Shared};
+use crate::{
+    Action, Answer, Approval, Error, Icon, Item, MAX_SEARCH_RESULTS, SearchOptions, Shared,
+};
 
 /// How long a caller waits for the user before it is denied.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_QUERY_CHARS: usize = 256;
-const MAX_RESULTS: u32 = 50;
 
 pub(crate) struct Items {
     pub(crate) shared: Arc<Shared>,
@@ -25,11 +26,11 @@ pub(crate) struct Items {
 
 #[zbus::interface(name = "org.kryptopass.Vault.Items")]
 impl Items {
-    /// Level 2.
+    /// Level 2. Best matches first.
     async fn search(
         &self,
         query: String,
-        limit: u32,
+        mut options: SearchOptions,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<Vec<Item>, Error> {
@@ -38,9 +39,11 @@ impl Items {
         }
         let caller = self.shared.allow_read(connection, &header).await?;
         let vault = self.shared.vault.clone();
-        let limit = usize::try_from(limit.clamp(1, MAX_RESULTS)).unwrap_or(1);
-        let items = blocking::unblock(move || vault.search(&query, limit)).await?;
-        tracing::info!(phase = "bus", program = %caller.program().display(), results = items.len(), "bus search");
+        options.limit = options.limit.clamp(1, MAX_SEARCH_RESULTS);
+        let (items, options) =
+            blocking::unblock(move || vault.search(&query, &options).map(|items| (items, options)))
+                .await?;
+        tracing::info!(phase = "bus", program = %caller.program().display(), results = items.len(), ?options, "bus search");
         Ok(items)
     }
 
