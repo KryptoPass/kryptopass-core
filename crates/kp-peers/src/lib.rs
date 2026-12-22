@@ -215,16 +215,21 @@ impl PeerHost {
     }
 
     /// Check `server`'s relay and whether its broker issues TURN credentials to
-    /// this device. Signs with the profile identity; nothing is persisted.
+    /// this device. Signs with the profile identity; nothing is persisted. The
+    /// saved network settings decide whether it may use the Internet.
     pub async fn check_signaling_server(
         &self,
         server: &kryptopass_lan::SignalingServer,
-    ) -> kryptopass_lan::ServerCheck {
+    ) -> Result<kryptopass_lan::ServerCheck, PeerError> {
+        let guard = self.network_policy_guard()?;
         let local_device_id = *self.identity.device_id().as_bytes();
-        kryptopass_lan::check_signaling_server(server, local_device_id, |message| {
-            self.identity.sign(message)
-        })
-        .await
+        Ok(kryptopass_lan::check_signaling_server(
+            server,
+            local_device_id,
+            |message| self.identity.sign(message),
+            &guard,
+        )
+        .await?)
     }
 
     /// Construct a route guard pinned to this profile's persisted policy.

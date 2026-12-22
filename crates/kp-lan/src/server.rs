@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use kryptopass_net::{NetworkPolicyError, NetworkPolicyGuard, NetworkUse};
 use reqwest::{Client, StatusCode, redirect::Policy};
 use url::Url;
 
@@ -108,15 +109,21 @@ pub enum TurnCheck {
 /// Check the relay and the TURN broker of `server`. The TURN request is signed
 /// with the local identity; issued credentials stay in the bounded in-memory
 /// cache and are never returned or logged.
+///
+/// `guard` is asked before each request, so nothing leaves, not even a DNS
+/// query, while the person's network settings forbid the Internet.
 pub async fn check_signaling_server<F>(
     server: &SignalingServer,
     local_device_id: [u8; 32],
     signer: F,
-) -> ServerCheck
+    guard: &NetworkPolicyGuard,
+) -> Result<ServerCheck, NetworkPolicyError>
 where
     F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
 {
+    guard.preflight(NetworkUse::Internet)?;
     let relay = relay_is_healthy(server).await;
+    guard.preflight(NetworkUse::Internet)?;
     let turn = match turn::probe_credentials(&server.broker_origin(), local_device_id, signer).await
     {
         Ok(()) => TurnCheck::Available,
@@ -126,7 +133,7 @@ where
         Err(_) => TurnCheck::Unavailable,
     };
     tracing::info!(relay, turn = ?turn, "Signaling server checked");
-    ServerCheck { relay, turn }
+    Ok(ServerCheck { relay, turn })
 }
 
 async fn relay_is_healthy(server: &SignalingServer) -> bool {
