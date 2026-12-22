@@ -15,6 +15,7 @@ pub mod backup;
 pub mod bus_vault;
 pub mod import;
 pub mod infrastructure;
+pub mod key_times;
 pub mod keyring;
 pub mod process_security;
 pub mod search;

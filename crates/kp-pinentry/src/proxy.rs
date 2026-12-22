@@ -11,6 +11,8 @@ use std::io::{self, BufRead, Write};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use kryptopass_approval::Decision;
+
 use crate::assuan::{Line, read_line};
 use crate::dialog::{self, DialogPlan};
 use crate::fallback::{Event, Fallback};
@@ -103,7 +105,11 @@ fn question(
     if let Some(asked) = pending.take() {
         match relay::wait_remote(events, fallback, asked.number, QUICK_ANSWER) {
             Some(Ok(decision)) => {
+                let passphrase = matches!(decision, Decision::Passphrase(_));
                 if remote::reply(asked.kind, decision, prompt, agent_out)? {
+                    if passphrase {
+                        remote::entered(prompt);
+                    }
                     return Ok(());
                 }
             }
@@ -126,7 +132,9 @@ fn question(
         hinted,
     )?;
     fallback.write(command.bytes())?;
-    relay::relay(agent_in, agent_out, fallback, events, prompt, &mut pending)?;
+    if relay::relay(agent_in, agent_out, fallback, events, prompt, &mut pending)? {
+        remote::entered(prompt);
+    }
     plan.restore(fallback, events, prompt)?;
     Ok(())
 }

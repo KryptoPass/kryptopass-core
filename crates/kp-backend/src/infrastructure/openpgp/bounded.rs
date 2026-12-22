@@ -224,6 +224,9 @@ fn decrypt_into<W: Write + Send>(
         }
     })?;
     drop(output);
+    if passphrase.is_none() {
+        crate::key_times::used();
+    }
 
     if result.is_legacy_cipher_no_mdc() {
         bail!("legacy OpenPGP ciphertext without integrity protection is not accepted");

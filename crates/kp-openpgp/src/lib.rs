@@ -27,16 +27,10 @@ mod types;
 
 // The gpgme modules are reached from the crate root (`crate::keyring`,
 // `crate::crypto`, ...).
-use backends::gpgme::{
-    agent, backend, crypto, files, gpg_cli, keyring, model, operation, revocation,
-};
+use backends::gpgme::{backend, crypto, files, gpg_cli, keyring, model, operation, revocation};
 #[cfg(feature = "vault")]
 mod vault;
 
-pub use agent::{
-    AgentCacheError, AgentCachePort, GpgAgentCache, KeyCacheSnapshot, KeyLockState, KeyStatus,
-    Keygrip, agent_socket_path,
-};
 pub use backend::MINIMUM_GNUPG;
 pub use crypto::Unlock;
 pub use engine::{EngineKind, OpenPgpCrypto};

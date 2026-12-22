@@ -14,7 +14,9 @@ use kryptopass_import::ImporterRegistry;
 use kryptopass_openpgp::Keyring;
 
 pub fn registry() -> Result<ImporterRegistry> {
-    Ok(kryptopass_app::importers(&Keyring::system())?)
+    Ok(kryptopass_app::importers(
+        &Keyring::system().on_secret_use(crate::key_times::used),
+    )?)
 }
 
 pub fn review_export(path: &Path, importer_id: &str) -> Result<PreparedImport> {

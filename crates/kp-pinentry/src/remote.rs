@@ -15,8 +15,8 @@ use crate::prompt::Prompt;
 /// dialog opens. A person has to read and decide within it.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long the app has to answer the local-dialog identification. The app
-/// answers it immediately, without involving the phone.
+/// How long the app has to answer an identification or an entered notice. It
+/// answers them immediately, without involving the phone.
 const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// gpg-error codes with the pinentry source (5 << 24), as pinentry sends them.
@@ -60,6 +60,27 @@ pub fn identify(prompt: &Prompt) -> bool {
         kryptopass_approval::ask(&request, IDENTIFY_TIMEOUT),
         Ok(Decision::Approved)
     )
+}
+
+/// Tells the app that gpg-agent just got the passphrase of this key, so it can
+/// count how long it stays cached. Without the app nobody counts.
+pub fn entered(prompt: &Prompt) {
+    if prompt.last_command != "GETPIN" || !prompt.key.as_deref().is_some_and(is_keygrip) {
+        return;
+    }
+    let request = Request {
+        kind: Kind::Entered,
+        key: prompt.key.clone(),
+        description: String::new(),
+        title: None,
+        owner: None,
+        retry: false,
+        user_data: None,
+    };
+    match kryptopass_approval::ask(&request, IDENTIFY_TIMEOUT) {
+        Ok(_) => log::write("remote: the app counts this passphrase"),
+        Err(error) => log::write(format_args!("remote: nobody counts it ({error})")),
+    }
 }
 
 /// Sends the prompt to the app; its answer arrives later as

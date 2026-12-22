@@ -15,6 +15,7 @@ name = "kryptopass_app"
 kryptopass-core = { package = "kp-core", path = "../kp-core" }
 kryptopass-store = { package = "kp-store", path = "../kp-store" }
 kryptopass-openpgp = { package = "kp-openpgp", path = "../kp-openpgp", features = ["vault"] }
+kryptopass-keystate = { package = "kp-keystate", path = "../kp-keystate" }
 kryptopass-generator = { package = "kp-generator", path = "../kp-generator" }
 kryptopass-search = { package = "kp-search", path = "../kp-search" }
 kryptopass-import = { package = "kp-import", path = "../kp-import" }

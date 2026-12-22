@@ -7,7 +7,11 @@ pub use super::request::OperationOutcome;
 
 /// Executes a typed keyring-management operation from the desktop bridge.
 pub fn execute_operation(request_json: &str) -> Result<OperationOutcome, String> {
-    super::operations::execute_operation(request_json)
+    let outcome = super::operations::execute_operation(request_json);
+    // Also after an error: it may have used the key or changed its subkeys.
+    crate::key_times::reload();
+    crate::key_times::used();
+    outcome
 }
 
 /// Lists public OpenPGP metadata without exposing GPGME to the UI layer.
@@ -23,6 +27,7 @@ pub fn probe_agent_for(fingerprint: &str) -> Result<(), String> {
         .map_err(|_| i18n!("The key's fingerprint is not valid."))?;
     Keyring::system()
         .probe_agent_for(&fingerprint)
+        .inspect(|()| crate::key_times::used())
         .map_err(|error| super::errors::describe(&error))
 }
 
@@ -30,6 +35,7 @@ pub fn probe_agent_for(fingerprint: &str) -> Result<(), String> {
 pub fn probe_agent() -> Result<(), String> {
     Keyring::system()
         .probe_agent()
+        .inspect(|()| crate::key_times::used())
         .map_err(|error| super::errors::describe(&error))
 }
 

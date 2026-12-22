@@ -1860,6 +1860,7 @@ dependencies = [
  "kp-generator",
  "kp-identity",
  "kp-import",
+ "kp-keystate",
  "kp-openpgp",
  "kp-search",
  "kp-store",
@@ -1900,6 +1901,7 @@ dependencies = [
  "kp-i18n",
  "kp-identity",
  "kp-import",
+ "kp-keystate",
  "kp-memsec",
  "kp-openpgp",
  "kp-peers",
@@ -2085,10 +2087,10 @@ dependencies = [
 name = "kp-keystate"
 version = "0.1.0"
 dependencies = [
- "kp-openpgp",
+ "kp-process",
  "libc",
+ "tempfile",
  "thiserror 2.0.21",
- "tokio",
  "tracing",
 ]
 

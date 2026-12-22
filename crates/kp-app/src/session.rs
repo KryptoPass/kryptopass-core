@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use kryptopass_core::vault::{TemplateRegistry, Vault};
 use kryptopass_identity::DeviceIdentity;
+use kryptopass_keystate::{ForgetError, KeyCache};
 use kryptopass_openpgp::{Fingerprint, Keyring, KeyringCipher, Unlock};
 use kryptopass_store::{OpenIndex, SqliteStore};
 
@@ -132,12 +133,25 @@ impl VaultSession {
             .map(|settings| Fingerprint::parse(settings.fingerprint.as_str()))
             .map(|key| key.map_err(kryptopass_openpgp::Error::from))
             .collect::<Result<Vec<_>, _>>()?;
-        for key in &keys {
-            keyring.forget_passphrase(key)?;
-        }
-        tracing::info!(forgotten = keys.len(), "vault session locked");
-        Ok(())
+        // One key that fails does not keep the others cached.
+        let failures: Vec<AppError> = keys
+            .iter()
+            .filter_map(|key| forget(&keyring, key).err())
+            .collect();
+        tracing::info!(
+            keys = keys.len(),
+            failed = failures.len(),
+            "vault session locked"
+        );
+        failures.into_iter().next().map_or(Ok(()), Err)
     }
+}
+
+/// Makes gpg-agent forget the passphrase of `key`.
+fn forget(keyring: &Keyring, key: &Fingerprint) -> Result<(), AppError> {
+    let cache = KeyCache::open(keyring.home()).map_err(ForgetError::from)?;
+    cache.forget(&keyring.keygrips(key)?)?;
+    Ok(())
 }
 
 pub(crate) fn background_vault(

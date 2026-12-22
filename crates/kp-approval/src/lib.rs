@@ -41,6 +41,9 @@ pub enum Kind {
     /// The pinentry asks whether a `PINENTRY_USER_DATA` nonce belongs to an
     /// operation this app started. Answered immediately, without a phone.
     Identify,
+    /// The pinentry tells that a passphrase was just handed to gpg-agent for
+    /// this key, never the passphrase itself. Answered immediately.
+    Entered,
 }
 
 impl Kind {
@@ -49,6 +52,7 @@ impl Kind {
             Kind::Confirm => "confirm",
             Kind::Passphrase => "passphrase",
             Kind::Identify => "identify",
+            Kind::Entered => "entered",
         }
     }
 }
@@ -220,6 +224,7 @@ pub(crate) fn decode_request(body: &[u8]) -> io::Result<Request> {
                     "confirm" => Kind::Confirm,
                     "passphrase" => Kind::Passphrase,
                     "identify" => Kind::Identify,
+                    "entered" => Kind::Entered,
                     _ => return Err(invalid("unknown request kind")),
                 })
             }

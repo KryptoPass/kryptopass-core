@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use kryptopass_keystate::Retention;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -20,7 +21,16 @@ pub struct Identity {
     pub own: Option<bool>,
     pub(super) person: Option<String>,
     pub(super) uses: Vec<KeyUse>,
-    pub forget_on_lock: bool,
+    /// How long gpg-agent may keep the passphrase; `None` until the person
+    /// chooses. `forgetOnLock` is how it was stored before.
+    #[serde(
+        default,
+        alias = "forgetOnLock",
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "write_retention",
+        deserialize_with = "read_retention"
+    )]
+    pub(super) keep_passphrase: Option<Retention>,
     pub(super) verified_at: Option<u64>,
     pub(super) verified_user_ids: Vec<String>,
     pub(super) backup_exported_at: Option<u64>,
@@ -29,6 +39,16 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// What the person chose. Otherwise the vault key is forgotten when the
+    /// vault locks and any other key is left to GnuPG.
+    pub fn retention(&self, vault_key: bool) -> Retention {
+        self.keep_passphrase.unwrap_or(if vault_key {
+            Retention::OnLock
+        } else {
+            Retention::GnuPg
+        })
+    }
+
     pub fn backup_exported_at(&self) -> Option<u64> {
         self.backup_exported_at
     }
@@ -45,6 +65,33 @@ impl Identity {
         } else {
             Err(())
         })
+    }
+}
+
+fn write_retention<S: Serializer>(
+    value: &Option<Retention>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(retention) => serializer.collect_str(retention),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn read_retention<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Retention>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Forget(bool),
+        Chosen(String),
+    }
+    match Stored::deserialize(deserializer)? {
+        Stored::Forget(true) => Ok(Some(Retention::OnLock)),
+        // It was also the value of a key nobody configured.
+        Stored::Forget(false) => Ok(None),
+        Stored::Chosen(text) => text.parse().map(Some).map_err(serde::de::Error::custom),
     }
 }
 

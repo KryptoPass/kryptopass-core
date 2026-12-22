@@ -201,6 +201,12 @@ pub fn start() -> Option<kryptopass_approval::Server> {
 }
 
 fn handle(request: Request, waiting: &dyn Fn() -> bool) -> Decision {
+    if request.kind == Kind::Entered {
+        if let Some(keygrip) = request.key.as_deref().and_then(keygrip_of) {
+            crate::key_times::typed(keygrip);
+        }
+        return Decision::Approved;
+    }
     // Inspect the caller once and reuse it for both the log line and the ask.
     let context = request.owner.as_deref().and_then(inspect_owner);
     // A verified nonce means KryptoPass itself launched this `gpg`. Identify
@@ -406,8 +412,8 @@ fn build_ask(
         kind: match request.kind {
             Kind::Confirm => ApprovalKind::Confirm,
             Kind::Passphrase => ApprovalKind::Passphrase,
-            // Identify never reaches the phone; handled before this call.
-            Kind::Identify => ApprovalKind::Confirm,
+            // These never reach the phone; handled before this call.
+            Kind::Identify | Kind::Entered => ApprovalKind::Confirm,
         },
         key_info: request.key.clone().unwrap_or_default(),
         description: kryptopass_approval::unescape(&request.description),

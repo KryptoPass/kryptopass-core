@@ -25,7 +25,7 @@ enum Edit {
         label: String,
         own: bool,
         person: Option<String>,
-        forget: Option<bool>,
+        keep: Option<String>,
     },
     Person {
         id: Option<String>,
@@ -58,9 +58,10 @@ enum Edit {
         fingerprint: String,
         verified: bool,
     },
-    Forget {
+    /// How long gpg-agent may keep the passphrase of this key.
+    KeepPassphrase {
         fingerprint: String,
-        enabled: bool,
+        keep: String,
     },
 }
 
@@ -75,8 +76,8 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
             label,
             own,
             person,
-            forget,
-        } => identity::apply(catalog, keys, &fingerprint, label, own, person, forget),
+            keep,
+        } => identity::apply(catalog, keys, &fingerprint, label, own, person, keep),
         Edit::Person {
             id,
             name,
@@ -99,11 +100,11 @@ pub fn edit(request: &str, keys: &[KeyInfo]) -> Result<Catalog> {
             fingerprint,
             verified,
         } => identity::verify(catalog, keys, &fingerprint, verified),
-        Edit::Forget {
-            fingerprint,
-            enabled,
-        } => identity::forget(catalog, keys, &fingerprint, enabled),
+        Edit::KeepPassphrase { fingerprint, keep } => {
+            identity::keep_passphrase(catalog, keys, &fingerprint, &keep)
+        }
     })
+    .inspect(|_| crate::key_times::reload())
 }
 
 /// A person or use label: 1 to 160 characters, trimmed, in one line.

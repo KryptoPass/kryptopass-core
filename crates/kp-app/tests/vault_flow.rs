@@ -892,7 +892,10 @@ fn a_locked_key_only_hides_what_is_its_own() {
     personal
         .decrypt(&message, kryptopass_openpgp::Unlock::Ask, 1024 * 1024)
         .unwrap();
-    personal.forget_passphrase(&work_key).unwrap();
+    kryptopass_keystate::KeyCache::open(personal.home())
+        .unwrap()
+        .forget(&personal.keygrips(&work_key).unwrap())
+        .unwrap();
     let mut background = session.background().unwrap();
     let report = background.reindex_report().unwrap();
     assert_eq!(report.indexed, 1);

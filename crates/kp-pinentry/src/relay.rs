@@ -5,6 +5,8 @@ use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use kryptopass_approval::Decision;
+
 use crate::assuan::{Line, Reply, classify, read_line};
 use crate::fallback::{Event, Fallback};
 use crate::log;
@@ -17,7 +19,7 @@ pub(crate) fn wait_remote(
     fallback: &mut Fallback,
     number: u64,
     timeout: Duration,
-) -> Option<io::Result<kryptopass_approval::Decision>> {
+) -> Option<io::Result<Decision>> {
     let deadline = Instant::now() + timeout;
     loop {
         let left = deadline.checked_duration_since(Instant::now())?;
@@ -38,6 +40,8 @@ pub(crate) fn wait_remote(
 /// Copies the fallback's reply to gpg-agent until `OK` or `ERR`, passing any
 /// `INQUIRE` exchange through. If the phone answers first, its answer goes to
 /// gpg-agent instead and the dialog is closed.
+///
+/// Returns whether the command succeeded, whoever answered.
 pub(crate) fn relay(
     agent_in: &mut impl BufRead,
     agent_out: &mut impl Write,
@@ -45,7 +49,7 @@ pub(crate) fn relay(
     events: &Receiver<Event>,
     prompt: &Prompt,
     pending: &mut Option<Remote>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let public_data = prompt.last_command == "GETINFO";
     loop {
         let event = events
@@ -61,7 +65,7 @@ pub(crate) fn relay(
                             log::write("remote: answered locally first; withdrawing");
                             asked.cancel();
                         }
-                        return Ok(());
+                        return Ok(reply.keyword() == "OK");
                     }
                     Reply::Inquire => relay_inquiry(agent_in, fallback)?,
                     Reply::Data | Reply::Other => {}
@@ -83,9 +87,11 @@ pub(crate) fn relay(
                 };
                 match result {
                     Ok(decision) => {
+                        let accepted =
+                            matches!(decision, Decision::Approved | Decision::Passphrase(_));
                         if remote::reply(asked.kind, decision, prompt, agent_out)? {
                             fallback.kill();
-                            return Ok(());
+                            return Ok(accepted);
                         }
                     }
                     Err(error) => log::write(format_args!("remote: failed ({error})")),

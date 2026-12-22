@@ -143,6 +143,7 @@ impl Keyring {
             return Err(Error::TooLarge);
         }
         let result = outcome.map_err(|error| decryption_error(error, unlock))?;
+        self.secret_used();
         if result.is_legacy_cipher_no_mdc() {
             return Err(Error::UnprotectedCiphertext);
         }
@@ -155,25 +156,20 @@ impl Keyring {
 }
 
 impl Keyring {
-    /// Makes gpg-agent forget the cached passphrase of every subkey of
-    /// `fingerprint`, so the next decryption asks again. The cache is keyed
-    /// by keygrip, so this affects every application using the key.
+    /// The keygrips of every subkey of `fingerprint`: what gpg-agent calls
+    /// them. `kp-keystate` needs them to forget the key's passphrase.
     #[instrument(level = "debug", skip(self), fields(key = %fingerprint.key_id()))]
-    pub fn forget_passphrase(&self, fingerprint: &Fingerprint) -> Result<()> {
+    pub fn keygrips(&self, fingerprint: &Fingerprint) -> Result<Vec<String>> {
         let mut session = self.session()?;
         let key = session.require(fingerprint)?;
         let keygrips: Vec<String> = key
             .subkeys()
             .filter_map(|subkey| subkey.keygrip().ok().map(str::to_owned))
-            .filter(|keygrip| {
-                keygrip.len() == 40 && keygrip.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
             .collect();
         if keygrips.is_empty() {
             return Err(Error::NoSecretMaterial(fingerprint.clone()));
         }
-        self.gpg(&session).clear_passphrases(&keygrips)?;
-        Ok(())
+        Ok(keygrips)
     }
 }
 

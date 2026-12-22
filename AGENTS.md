@@ -90,6 +90,11 @@ cualquier cambio de formato se registra ahí antes de implementarlo en un lado.
   propio de cada sistema en `platform/`. Ninguna crate nueva depende de `gpgme`;
   `kp-backend/src/infrastructure/openpgp.rs` se mueve en la Fase 1b. Plan:
   `../kryptopass-desktop/docs/plan-openpgp-y-nucleo-compartido.md`.
+- La caché de frases de gpg-agent solo se toca desde `kp-keystate`. Nunca se
+  sondea: `KEYINFO` reinicia el tiempo de inactividad de la clave, y con `--list`
+  el de todas. Una clave se olvida con todas sus subclaves a la vez.
+- Los tiempos por clave los lleva `KeyTimer`; el escritorio lo usa solo a través de
+  `kp_backend::key_times`. KryptoPass acorta lo que recuerda GnuPG, nunca lo alarga.
 - `unsafe`: una sola operación por bloque, cada bloque con `// SAFETY:` que diga
   por qué es correcto, y cada `unsafe fn` con su sección `# Safety`. Lo exigen
   los lints del workspace (`Cargo.toml`); no se silencian con `allow`.

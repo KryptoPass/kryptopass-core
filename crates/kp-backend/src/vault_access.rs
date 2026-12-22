@@ -156,6 +156,11 @@ pub fn close_index() {
     }
 }
 
+/// The person's keyring, telling the key timer about each decryption.
+fn keyring() -> Keyring {
+    Keyring::system().on_secret_use(crate::key_times::used)
+}
+
 /// A session that may ask for a passphrase, creating the default vault if new.
 pub fn open_session() -> Result<VaultSession> {
     let path = vault_path()?;
@@ -166,7 +171,7 @@ pub fn open_session() -> Result<VaultSession> {
     let index = index_of(&path);
     VaultSession::open_shared(
         path,
-        Keyring::system(),
+        keyring(),
         Arc::clone(templates()?),
         identity()?,
         index,
@@ -182,7 +187,7 @@ pub fn open_existing_session(path: PathBuf) -> Result<VaultSession> {
     SqliteStore::open_existing(&path, identity()?).context("not a valid vault")?;
     VaultSession::open_shared(
         path,
-        Keyring::system(),
+        keyring(),
         Arc::clone(templates()?),
         identity()?,
         index,

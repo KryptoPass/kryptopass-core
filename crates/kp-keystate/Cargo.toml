@@ -2,25 +2,25 @@
 name = "kp-keystate"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# let-chains need 1.88.
+rust-version = "1.88"
 license.workspace = true
-description = "Reactive gpg-agent passphrase-cache state for KryptoPass"
+description = "The only entry point to the passphrases gpg-agent caches"
 publish = false
 
 [lib]
 name = "kryptopass_keystate"
 
 [dependencies]
-kryptopass-openpgp = { package = "kp-openpgp", path = "../kp-openpgp" }
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+kp-process = { path = "../kp-process" }
 thiserror = "2.0"
 tracing = "0.1"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "sync", "time", "test-util"] }
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -27,6 +27,7 @@ use crate::{
 #[derive(Clone, Debug, Default)]
 pub struct Keyring {
     home: Option<PathBuf>,
+    on_secret_use: Option<fn()>,
 }
 
 impl Keyring {
@@ -41,6 +42,20 @@ impl Keyring {
     pub fn with_home(home: impl Into<PathBuf>) -> Self {
         Self {
             home: Some(home.into()),
+            on_secret_use: None,
+        }
+    }
+
+    /// Calls `observer` after each decryption, so the caller can count how
+    /// long a passphrase stays in gpg-agent.
+    pub fn on_secret_use(mut self, observer: fn()) -> Self {
+        self.on_secret_use = Some(observer);
+        self
+    }
+
+    pub(crate) fn secret_used(&self) {
+        if let Some(observer) = self.on_secret_use {
+            observer();
         }
     }
 
@@ -50,6 +65,11 @@ impl Keyring {
 
     pub(crate) fn gpg(&self, session: &Session) -> Gpg {
         Gpg::new(session.engine_program(), self.home.as_deref())
+    }
+
+    /// The explicit GnuPG home, if this is not the default one.
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
     }
 
     /// The configured home, or the one GnuPG resolves by default.

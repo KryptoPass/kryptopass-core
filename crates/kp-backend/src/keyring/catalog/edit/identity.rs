@@ -1,7 +1,9 @@
-//! Edits to one identity: its label, owner, person, verification and forgetting.
+//! Edits to one identity: its label, owner, person, verification and
+//! how long its passphrase stays cached.
 
 use anyhow::{Result, bail};
 use kryptopass_i18n::ki18n;
+use kryptopass_keystate::Retention;
 use kryptopass_openpgp::KeyInfo;
 
 use super::super::Catalog;
@@ -15,8 +17,9 @@ pub(super) fn apply(
     name: String,
     own: bool,
     person: Option<String>,
-    forget: Option<bool>,
+    keep: Option<String>,
 ) -> Result<()> {
+    let keep = keep.map(|keep| keep.parse::<Retention>()).transpose()?;
     let key = key(keys, fingerprint)?;
     if own && person.is_some() {
         bail!(ki18n!(
@@ -35,8 +38,8 @@ pub(super) fn apply(
     let person_changed = identity.person != person;
     identity.label = label(name)?;
     identity.own = Some(own);
-    if let Some(forget) = forget {
-        identity.forget_on_lock = forget;
+    if keep.is_some() {
+        identity.keep_passphrase = keep;
     }
     identity.person = person;
     if person_changed {
@@ -69,17 +72,18 @@ pub(super) fn verify(
     Ok(())
 }
 
-pub(super) fn forget(
+pub(super) fn keep_passphrase(
     catalog: &mut Catalog,
     keys: &[KeyInfo],
     fingerprint: &str,
-    enabled: bool,
+    keep: &str,
 ) -> Result<()> {
+    let keep = keep.parse::<Retention>()?;
     let key = key(keys, fingerprint)?;
     let identity: &mut Identity = catalog
         .identities
         .entry(key.fingerprint.to_string())
         .or_default();
-    identity.forget_on_lock = enabled;
+    identity.keep_passphrase = Some(keep);
     Ok(())
 }
