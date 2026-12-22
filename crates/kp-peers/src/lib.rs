@@ -1414,6 +1414,10 @@ fn classify(error: PairingError) -> PeerError {
         PairingError::Expired => PeerError::Expired,
         PairingError::Cancelled => PeerError::Cancelled,
         PairingError::LocalRejected | PairingError::RemoteRejected => PeerError::Rejected,
+        // The network failed, not a check: nothing was verified nor trusted.
+        PairingError::Transport(
+            TransportError::Closed | TransportError::SendTimedOut | TransportError::ReceiveTimedOut,
+        ) => PeerError::Link,
         _ => PeerError::Authentication,
     }
 }
