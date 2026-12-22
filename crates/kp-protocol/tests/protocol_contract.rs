@@ -212,28 +212,6 @@ fn valid_messages() -> Vec<(proto::MessageType, Vec<u8>, Channel)> {
         transfer_id: bytes(16, 20),
         status: 1,
     };
-    let offer = proto::KeyTransferOffer {
-        transfer_id: bytes(16, 24),
-        openpgp_fingerprint: bytes(20, 25),
-        total_size: 1,
-    };
-    let key_chunk = proto::KeyTransferChunk {
-        transfer_id: bytes(16, 26),
-        chunk_index: 0,
-        chunk_count: 1,
-        total_size: 1,
-        sha256_digest: bytes(32, 27),
-        data: vec![28],
-    };
-    let key_complete = proto::KeyTransferComplete {
-        transfer_id: bytes(16, 29),
-        openpgp_fingerprint: bytes(32, 30),
-    };
-    let key_abort = proto::KeyTransferAbort {
-        transfer_id: bytes(16, 31),
-        code: 1,
-    };
-
     vec![
         (Type::PairingHello, hello.encode_to_vec(), Channel::Control),
         (
@@ -271,26 +249,6 @@ fn valid_messages() -> Vec<(proto::MessageType, Vec<u8>, Channel)> {
         (Type::SyncChunk, sync_chunk.encode_to_vec(), Channel::Data),
         (Type::SyncCommit, commit.encode_to_vec(), Channel::Control),
         (Type::SyncAck, ack.encode_to_vec(), Channel::Control),
-        (
-            Type::KeyTransferOffer,
-            offer.encode_to_vec(),
-            Channel::Control,
-        ),
-        (
-            Type::KeyTransferChunk,
-            key_chunk.encode_to_vec(),
-            Channel::Data,
-        ),
-        (
-            Type::KeyTransferComplete,
-            key_complete.encode_to_vec(),
-            Channel::Control,
-        ),
-        (
-            Type::KeyTransferAbort,
-            key_abort.encode_to_vec(),
-            Channel::Control,
-        ),
     ]
 }
 
@@ -325,7 +283,7 @@ fn padded_to(mut value: Vec<u8>, target: usize, field_number: u64) -> Vec<u8> {
 #[test]
 fn every_v1_message_family_decodes_to_its_declared_channel() {
     let cases = valid_messages();
-    assert_eq!(cases.len(), 16);
+    assert_eq!(cases.len(), 12);
 
     for (message_type, payload, expected_channel) in cases {
         let wire = frame(&SESSION, 1, message_type as i32, &payload, PROTOCOL_VERSION);
@@ -879,52 +837,6 @@ fn synchronization_and_key_transfer_field_limits_are_enforced() {
             field: "total_size"
         })
     ));
-
-    let mut offer = proto::KeyTransferOffer {
-        transfer_id: bytes(16, 6),
-        openpgp_fingerprint: bytes(20, 7),
-        total_size: MAX_TRANSFER_SIZE as u64,
-    };
-    assert!(decode_as(Type::KeyTransferOffer, &offer).is_ok());
-    offer.openpgp_fingerprint = bytes(32, 8);
-    assert!(decode_as(Type::KeyTransferOffer, &offer).is_ok());
-    offer.openpgp_fingerprint = bytes(21, 8);
-    assert!(matches!(
-        decode_as(Type::KeyTransferOffer, &offer),
-        Err(ProtocolError::InvalidField {
-            field: "openpgp_fingerprint"
-        })
-    ));
-    offer.openpgp_fingerprint = bytes(20, 8);
-    offer.total_size = 0;
-    assert!(matches!(
-        decode_as(Type::KeyTransferOffer, &offer),
-        Err(ProtocolError::InvalidField {
-            field: "total_size"
-        })
-    ));
-    offer.total_size = MAX_TRANSFER_SIZE as u64 + 1;
-    assert!(matches!(
-        decode_as(Type::KeyTransferOffer, &offer),
-        Err(ProtocolError::InvalidField {
-            field: "total_size"
-        })
-    ));
-
-    let malformed_key_chunk = proto::KeyTransferChunk {
-        transfer_id: bytes(16, 1),
-        chunk_index: 0,
-        chunk_count: 1,
-        total_size: 1,
-        sha256_digest: bytes(31, 2),
-        data: vec![3],
-    };
-    assert!(matches!(
-        decode_as(Type::KeyTransferChunk, &malformed_key_chunk),
-        Err(ProtocolError::InvalidField {
-            field: "sha256_digest"
-        })
-    ));
 }
 
 #[test]
@@ -1209,6 +1121,17 @@ fn synthetic_transfer_session_hello_keeps_capability_disabled_by_default()
         );
     };
     assert_eq!(decoded_hello.synthetic_key_transfer_version, 0);
+
+    let mut supported = hello.clone();
+    supported.synthetic_key_transfer_version = 1;
+    assert!(decode_as(proto::MessageType::SessionHello, &supported).is_ok());
+    supported.synthetic_key_transfer_version = 2;
+    assert!(matches!(
+        decode_as(proto::MessageType::SessionHello, &supported),
+        Err(ProtocolError::InvalidField {
+            field: "synthetic_key_transfer_version"
+        })
+    ));
     Ok(())
 }
 
@@ -1486,32 +1409,6 @@ fn required_fields_and_enum_ranges_are_validated_for_each_message_family() {
             field: "duplicate_wanted"
         })
     ));
-
-    let mut key_complete = proto::KeyTransferComplete {
-        transfer_id: bytes(16, 1),
-        openpgp_fingerprint: bytes(19, 2),
-    };
-    assert!(matches!(
-        decode_as(Type::KeyTransferComplete, &key_complete),
-        Err(ProtocolError::InvalidField {
-            field: "openpgp_fingerprint"
-        })
-    ));
-    key_complete.openpgp_fingerprint = bytes(32, 2);
-    assert!(decode_as(Type::KeyTransferComplete, &key_complete).is_ok());
-
-    for code in [0, 99] {
-        assert!(matches!(
-            decode_as(
-                Type::KeyTransferAbort,
-                &proto::KeyTransferAbort {
-                    transfer_id: bytes(16, 1),
-                    code,
-                }
-            ),
-            Err(ProtocolError::InvalidField { field: "code" })
-        ));
-    }
 }
 
 #[test]
@@ -1914,9 +1811,9 @@ fn approval_request() -> proto::ApprovalRequest {
 }
 
 #[test]
-fn approval_request_legacy_v1_fields_still_decode() {
+fn approval_request_without_enrichment_decodes_as_unspecified() {
     let decoded = decode_as(proto::MessageType::ApprovalRequest, &approval_request())
-        .expect("a legacy v1 approval request decodes");
+        .expect("an approval request without enrichment decodes");
     let kryptopass_protocol::MessagePayload::ApprovalRequest(value) = decoded.payload else {
         panic!("approval request decodes as its own payload");
     };

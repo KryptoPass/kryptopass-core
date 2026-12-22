@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{io::Read, time::Duration};
 
 #[derive(Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Publication {
     pub uploaded_at: Option<u64>,
     pub checked_at: Option<u64>,

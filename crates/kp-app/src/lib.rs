@@ -31,6 +31,6 @@ pub use form::{Form, FormChoice, FormField, FormSection};
 pub use generator::{generate_for, settings_for};
 pub use import::{Adaptations, PreparedImport, importers, prepare_import, read_export};
 pub use search::{VaultSearchSource, catalog_records};
-pub use session::{AppVault, VaultSession, upgrade_vault};
+pub use session::{AppVault, VaultSession};
 pub use summary::summary_of;
 pub use sync::{SyncSelection, index_received, index_received_report};

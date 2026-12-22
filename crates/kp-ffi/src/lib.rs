@@ -3,9 +3,7 @@
 //! This crate is the only door between the Rust core and Kotlin (and later
 //! Swift). It holds no logic of its own: it exposes the core crates with
 //! types UniFFI can carry, and the app implements what belongs to the system
-//! (transport, custody, approval) behind callback interfaces as each step of
-//! the migration needs them. Plan:
-//! `kryptopass-desktop/docs/plan-openpgp-y-nucleo-compartido.md`.
+//! (transport, custody, approval) behind callback interfaces.
 //!
 //! Async functions run on the tokio runtime UniFFI keeps for this library
 //! (`async_runtime = "tokio"`) and are `suspend` functions in Kotlin. A

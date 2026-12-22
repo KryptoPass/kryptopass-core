@@ -1,4 +1,4 @@
-//! Store identity and the layout of schema version 3.
+//! Store identity and the layout of schema version 1.
 //!
 //! Two layers share the file. The Sync layer is the truth: every signed
 //! version (`versions` with its parents, recipients and attachments), the
@@ -11,15 +11,14 @@
 //! this device (`kp-index`). `default_recipients` and `key_settings` hold
 //! the vault's settings; no table singles out a key.
 //!
-//! Version 2 had those names in clear; `upgrade` moves them to the index.
-//! Version 1 was the store Desktop had before. Its files are refused and left
+//! A file with another application id, version or layout is refused and left
 //! untouched.
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::path::Path;
 
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 1;
 pub(crate) const APPLICATION_ID: i64 = 0x4b50_5331;
 
 const SCHEMA: &str = "

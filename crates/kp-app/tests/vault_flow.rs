@@ -930,91 +930,97 @@ fn a_deleted_item_leaves_the_stored_index() {
 }
 
 #[test]
-fn a_version_2_vault_keeps_everything_and_loses_its_clear_names() {
-    let device = Device::new();
-    let mut session = device.session();
-    let folder = session
-        .vault_mut()
-        .create_folder(NewFolder {
-            name: "CarpetaSecreta".into(),
-            parent: None,
-            appearance: FolderAppearance::default(),
-            default_recipients: None,
-        })
-        .unwrap();
-    let id = device.create(&mut session, "TituloSecreto", &[("password", "uno")]);
+fn a_backup_holding_only_the_signed_objects_lists_its_names_once_opened() {
+    let phone = Device::new();
+    let mut session = phone.session();
+    let mut folder = |name: &str, parent| {
+        session
+            .vault_mut()
+            .create_folder(NewFolder {
+                name: name.into(),
+                parent,
+                appearance: FolderAppearance::default(),
+                default_recipients: None,
+            })
+            .unwrap()
+            .id
+    };
+    let parent = folder("Trabajo", None);
+    let child = folder("Clientes", Some(parent));
+    let id = phone.create(&mut session, "Correo", &[("password", "uno")]);
     session
         .vault_mut()
-        .update_item(ItemEdit::new(id, 0).folder(Some(folder.id)).favorite(true))
+        .update_item(ItemEdit::new(id, 0).folder(Some(child)).favorite(true))
         .unwrap();
-    let versions = device.store().index().unwrap().versions;
     drop(session);
-    downgrade(&device);
-    assert!(holds(&stored_bytes(&device), "TituloSecreto"));
 
-    let mut session = device.session();
-    assert_eq!(
-        session.vault_mut().reindex().unwrap(),
-        0,
-        "the names came from the old columns"
-    );
-    let meta = session.vault().item_meta(id).unwrap();
-    assert_eq!(meta.state.title, "TituloSecreto");
-    assert_eq!(meta.state.folder, Some(folder.id));
-    assert!(meta.state.favorite);
-    assert_eq!(meta.revision, 1);
-    assert_eq!(
-        session.vault().list_folders().unwrap()[0].name,
-        "CarpetaSecreta"
-    );
-    assert_eq!(device.store().index().unwrap().versions, versions);
-    let bytes = stored_bytes(&device);
-    assert!(!holds(&bytes, "TituloSecreto") && !holds(&bytes, "CarpetaSecreta"));
-
-    // Its references still work after the tables were rebuilt.
-    session
-        .vault_mut()
-        .remove_folder(folder.id, FolderContents::Delete)
-        .unwrap();
-    assert!(titles(&session).is_empty());
-}
-
-/// Rewrites the vault as version 2 kept it, with names in clear.
-fn downgrade(device: &Device) {
-    let current = device.path();
-    let old = device.files.path().join("old.sqlite");
-    let connection = rusqlite::Connection::open(&old).unwrap();
-    connection
-        .execute_batch(include_str!("fixtures/store-v2.sql"))
-        .unwrap();
-    connection
-        .execute("ATTACH ?1 AS new", [current.to_str().unwrap()])
-        .unwrap();
+    // As Android writes it: the signed objects, without anything derived.
+    let desktop = second_device(&phone);
+    phone.store().export_copy(&desktop.path()).unwrap();
+    let connection = sql(&desktop);
     connection
         .execute_batch(
             "PRAGMA foreign_keys = OFF;
-             INSERT INTO versions SELECT * FROM new.versions;
-             INSERT INTO version_parents SELECT * FROM new.version_parents;
-             INSERT INTO version_recipients SELECT * FROM new.version_recipients;
-             INSERT INTO blobs SELECT * FROM new.blobs;
-             INSERT INTO items SELECT * FROM new.items;
-             INSERT INTO item_index SELECT version_id, wanted_folder, folder_id,
-                 'TituloSecreto', 'login', favorite, trashed, NULL, NULL, NULL
-                 FROM new.item_index;
-             INSERT INTO folder_index SELECT version_id, 'CarpetaSecreta', parent,
-                 'folder', 'transparent' FROM new.folder_index;
-             INSERT INTO folders SELECT id, head, parent_id, 'CarpetaSecreta', 'folder',
-                 'transparent', sort_position FROM new.folders;
-             PRAGMA application_id = 1263555377;
-             PRAGMA user_version = 2;
-             DETACH new;",
+             DELETE FROM items;
+             DELETE FROM item_links;
+             DELETE FROM folders;
+             DELETE FROM item_index;
+             DELETE FROM folder_index;
+             DELETE FROM sealed_index;
+             DELETE FROM entry_icon_assets;
+             DELETE FROM key_settings;",
         )
         .unwrap();
     drop(connection);
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", current.display()));
-    }
-    std::fs::rename(&old, &current).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    // A restore validates the file first, then the vault is opened.
+    drop(desktop.store());
+    let mut session = desktop.session();
+    assert!(session.vault_mut().reindex().unwrap() > 0);
+    assert_eq!(titles(&session), ["Correo"]);
+    let meta = session.vault().item_meta(id).unwrap();
+    assert_eq!(meta.state.folder, Some(child));
+    assert!(meta.state.favorite);
+    assert_eq!(
+        text(&session.vault().open_item(id).unwrap().content, "password"),
+        "uno"
+    );
+    let folders = session.vault().list_folders().unwrap();
+    let listed = |id| folders.iter().find(|folder| folder.id == id).unwrap();
+    assert_eq!(folders.len(), 2);
+    assert_eq!(listed(parent).name, "Trabajo");
+    assert_eq!(listed(child).name, "Clientes");
+    assert_eq!(listed(child).parent_id, Some(parent));
+    drop(session);
+
+    // And the rebuilt index was saved: reopening opens no version.
+    let mut session = desktop.session();
+    assert_eq!(session.vault_mut().reindex().unwrap(), 0);
+    assert_eq!(titles(&session), ["Correo"]);
+}
+
+#[test]
+fn a_store_of_another_version_is_refused_and_left_unchanged() {
+    let device = Device::new();
+    let mut session = device.session();
+    device.create(&mut session, "Correo", &[("password", "uno")]);
+    drop(session);
+    let connection = sql(&device);
+    connection
+        .execute_batch("PRAGMA user_version = 3; PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(connection);
+    let before = std::fs::read(device.path()).unwrap();
+
+    assert!(SqliteStore::open_existing(device.path(), Arc::clone(&device.identity)).is_err());
+    assert!(
+        VaultSession::open(
+            device.path(),
+            device.home.keyring(),
+            Arc::clone(&device.templates),
+            Arc::clone(&device.identity),
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(device.path()).unwrap(), before);
 }

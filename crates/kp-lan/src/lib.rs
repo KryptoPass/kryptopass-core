@@ -20,7 +20,7 @@ mod transport;
 mod turn;
 
 pub use error::LanError;
-pub use host::{LanHost, ReconnectHost, ResumeAttempt, ResumeListener};
+pub use host::{LanHost, ResumeAttempt, ResumeListener};
 pub use internet::{
     IceServerConfig, InternetIceConfig, InternetIceTransportPolicy, RelayDial, RelayGuest,
     RelayHost, RelayRoute,

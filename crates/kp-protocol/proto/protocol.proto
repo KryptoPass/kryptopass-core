@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package org.kryptopass.protocol.v1;
 
-// This schema is a wire contract shared with future Kotlin implementations.
+// This schema is a wire contract shared by the Rust and Kotlin implementations.
 // Values are never interpreted as Rust-native serialized structs.
 enum MessageType {
   MESSAGE_TYPE_UNSPECIFIED = 0;
@@ -19,10 +19,6 @@ enum MessageType {
   MESSAGE_TYPE_SYNC_CHUNK = 11;
   MESSAGE_TYPE_SYNC_COMMIT = 12;
   MESSAGE_TYPE_SYNC_ACK = 13;
-  MESSAGE_TYPE_KEY_TRANSFER_OFFER = 15;
-  MESSAGE_TYPE_KEY_TRANSFER_CHUNK = 16;
-  MESSAGE_TYPE_KEY_TRANSFER_COMPLETE = 17;
-  MESSAGE_TYPE_KEY_TRANSFER_ABORT = 18;
   MESSAGE_TYPE_SESSION_HELLO = 19;
   MESSAGE_TYPE_SESSION_PING = 20;
   MESSAGE_TYPE_SESSION_PONG = 21;
@@ -65,8 +61,6 @@ message PairingInvite {
 }
 
 message PairingHello {
-  reserved 2;
-  reserved "ephemeral_public_key";
   bytes invite_id = 1;            // 16 bytes
 }
 
@@ -76,12 +70,10 @@ message NoiseHandshake {
 }
 
 message PairingIdentity {
-  reserved 3;
-  reserved "static_public_key";
   bytes device_id = 1;             // 32-byte digest of the signing key
   bytes signing_public_key = 2;    // 32-byte Ed25519 public key
   bytes transcript_hash = 4;       // 32-byte authenticated handshake context
-  bytes proof = 5;                 // 64 bytes; signed context is defined in Phase 2
+  bytes proof = 5;                 // 64 bytes; signed context is defined by the pairing crate
 }
 
 message PairingConfirmation {
@@ -193,46 +185,18 @@ message SyncBatch {
   repeated bytes blobs = 3;
 }
 
-// These messages reserve the future key-provisioning wire format. Fase 1
-// exposes no handler that reads, exports, imports, or persists private keys.
-message KeyTransferOffer {
-  bytes transfer_id = 1;           // 16 bytes
-  bytes openpgp_fingerprint = 2;   // 20 or 32 bytes
-  uint64 total_size = 3;
-}
-
-message KeyTransferChunk {
-  bytes transfer_id = 1;           // 16 bytes
-  uint32 chunk_index = 2;          // zero-based
-  uint32 chunk_count = 3;
-  uint64 total_size = 4;
-  bytes sha256_digest = 5;         // digest of complete transfer
-  bytes data = 6;                  // at most 48 KiB
-}
-
-message KeyTransferComplete {
-  bytes transfer_id = 1;           // 16 bytes
-  bytes openpgp_fingerprint = 2;   // 20 or 32 bytes
-}
-
-message KeyTransferAbort {
-  bytes transfer_id = 1;           // 16 bytes
-  AbortCode code = 2;
-}
-
 // Optional active-session extension, used only after authenticated trust commit.
-// Existing pairing messages and their canonical signing context are unchanged.
 message SessionHello {
   uint32 session_version = 1;     // required; active-session extension version 1
   bytes device_id = 2;            // 32 bytes; must equal the authenticated peer
   uint32 reconnect_port = 3;      // optional LAN resume endpoint; 0 absent, 1..65535 valid
-  uint32 synthetic_key_transfer_version = 4; // 0 disabled, 1 debug synthetic extension, 2 also vault identity, 3 also phone → Desktop vault identity
+  uint32 synthetic_key_transfer_version = 4; // 0 unsupported; 1 fixture and vault identity, in both directions
   uint32 sync_version = 5;        // 0 disabled; 1 explicitly bound revision-sync v1
   uint32 sync_rounds_version = 6; // 0 single round; 1 repeat rounds on this Noise session
   uint32 vault_keys_version = 7;  // 0 unsupported; 1 accepts VaultKeys from the peer (and may send it)
   uint32 approval_version = 8;    // 0 unsupported; 1 Desktop may send ApprovalRequest, the phone answers
   // Why the sender cannot take part in key transfer when synthetic_key_transfer_version is 0.
-  // 0 unspecified (or the sender is simply an older build), 1 no enrolled strong biometric,
+  // 0 unspecified, 1 no enrolled strong biometric,
   // 2 the identity store is full, 3 other local cause. Informational only: never gates anything.
   uint32 key_transfer_unavailable_reason = 9;
   // The sender's own name for itself ("Pixel 8", the computer's hostname), 0..64 bytes.
@@ -268,7 +232,7 @@ message SyntheticKeyOffer {
   uint64 total_size = 3;           // 1..1 MiB
   bytes sha256_digest = 4;         // 32 bytes; exact fixed fixture digest
   bytes encrypted_challenge = 5;   // 1..16 KiB; fresh 32-byte challenge encrypted by GnuPG
-  uint32 key_purpose = 6;          // 0 synthetic fixture; 1 sender vault identity, requires version 2 (3 for phone → Desktop, purpose 1 only)
+  uint32 key_purpose = 6;          // 0 synthetic fixture; 1 sender vault identity (the only one accepted phone → Desktop)
 }
 
 message SyntheticKeyDecision {
@@ -310,8 +274,8 @@ message ApprovalRequest {
   string requester = 5;            // local process that asked, "name (pid)", 0..256 bytes
   string host_name = 6;            // name of the asking computer, 0..128 bytes
   uint32 expires_in_millis = 7;    // 1..120000; the phone drops it afterwards
-  uint32 action = 8;               // 0 unspecified (legacy), 1..10 typed actions; unknown codes count as 0
-  uint32 risk = 9;                 // 0 unspecified (legacy), 1 normal, 2 elevated, 3 critical; unknown codes count as 0
+  uint32 action = 8;               // 0 unspecified, 1..10 typed actions; unknown codes count as 0
+  uint32 risk = 9;                 // 0 unspecified, 1 normal, 2 elevated, 3 critical; unknown codes count as 0
   string actor = 10;               // clean app/agent name, 0..64 bytes
   string target = 11;              // project/host destination, 0..128 bytes
   repeated string process_chain = 12; // 0..8 entries, 1..64 bytes each
@@ -338,11 +302,11 @@ message RouteAnnouncement {
   bytes room = 2;                  // 32 bytes, not all zero
 }
 
-// Out-of-band offer shown as a QR code: "kp2:" followed by this message in
+// Out-of-band offer shown as a QR code: "kp1:" followed by this message in
 // unpadded base64url. It carries routes and, for a first pairing, the bearer
 // invitation; trust still comes only from Noise and the confirmation code.
 message PairingOffer {
-  uint32 version = 1;               // required; currently 2
+  uint32 version = 1;               // required; currently 1
   bytes session_id = 2;             // 16 bytes, not all zero
   oneof purpose {
     PairingInvite invite = 3;       // first pairing

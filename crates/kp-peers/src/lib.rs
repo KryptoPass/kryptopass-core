@@ -49,8 +49,7 @@ use tokio::{
 };
 
 const RECONNECT_PAIRING_TIMEOUT: Duration = Duration::from_secs(60);
-/// Persisted name of the device identity in the OS keyring. Renaming it
-/// leaves behind the identity stored under the previous name.
+/// Persisted name of the device identity in the OS keyring.
 const SYSTEM_PROFILE_KEYRING_ID: &str = "peers-v1";
 const PROFILE_RESET_MARKER: &str = ".pairing-profile-reset-v1";
 const PROFILE_RESET_MARKER_CONTENT: &[u8] = b"KryptoPass pairing profile reset v1\n";
@@ -700,41 +699,6 @@ impl PeerHost {
             .map_err(|_| PeerError::Profile)
     }
 
-    /// Hosts exactly one bounded emulator pairing/reconnect, bound to loopback.
-    pub async fn run_once(
-        &self,
-        expected_peer: Option<PublicIdentity>,
-        events: mpsc::Sender<HostEvent>,
-        decisions: oneshot::Receiver<LocalDecision>,
-        cancelled: watch::Receiver<bool>,
-    ) -> Result<PublicIdentity, PeerError> {
-        self.run_once_with_network(
-            expected_peer,
-            events,
-            decisions,
-            cancelled,
-            PeerNetwork::EmulatorLoopback,
-        )
-        .await
-    }
-
-    /// Hosts one local pairing/reconnect using the explicit carrier selection.
-    pub async fn run_once_with_network(
-        &self,
-        expected_peer: Option<PublicIdentity>,
-        events: mpsc::Sender<HostEvent>,
-        decisions: oneshot::Receiver<LocalDecision>,
-        cancelled: watch::Receiver<bool>,
-        network: PeerNetwork,
-    ) -> Result<PublicIdentity, PeerError> {
-        let mut result = self
-            .open_session_with_network(expected_peer, events, decisions, cancelled, network)
-            .await?;
-        // This compatibility helper deliberately ends after the persisted pairing.
-        let _ = result.session.close().await;
-        Ok(result.peer)
-    }
-
     /// Authenticates and persists trust, returning the original live Noise session.
     ///
     /// The caller owns its subsequent lifetime. Pairing deadlines end here;
@@ -1097,7 +1061,7 @@ impl PeerHost {
         Ok(outcome)
     }
 
-    /// The `kp2:` QR text for this session: the invitation (or this device's
+    /// The `kp1:` QR text for this session: the invitation (or this device's
     /// id for a reconnect), every LAN endpoint in order, and the relay room.
     fn pairing_offer(
         &self,

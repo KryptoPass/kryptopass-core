@@ -1,4 +1,4 @@
-//! Import of the vault identity received from a paired phone (key transfer v3).
+//! Import of the vault identity received from a paired phone (key transfer).
 //!
 //! The received block is validated offline first: exactly one v4 secret
 //! primary key with the offered fingerprint, every secret part protected by a

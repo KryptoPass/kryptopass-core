@@ -51,7 +51,6 @@ const STUN_GATHERING_DEADLINE: Duration = Duration::from_secs(3);
 /// candidates from the same gathering pass join the snapshot.
 const SERVER_REFLEXIVE_SETTLE: Duration = Duration::from_millis(300);
 const RECONNECT_ACCEPT_INTERVAL: Duration = Duration::from_secs(2);
-const RECONNECT_PATH: &str = "/kp/lan/v1/resume";
 const RESUME_PATH_PREFIX: &str = "/kp/lan/v1/resume/";
 const MAX_RESUME_MESSAGE: usize = 128;
 const MAX_SIGNALING_MESSAGE: usize = 256 * 1024;
@@ -68,19 +67,6 @@ pub struct LanHost {
     listeners: Vec<TcpListener>,
     session_id: [u8; 16],
     discovery: Option<MdnsRegistration>,
-}
-
-/// Persistent LAN signaling endpoint for fresh reconnect handshakes.
-///
-/// Unlike [`LanHost`], this endpoint has no mDNS advertisement and accepts
-/// repeated attempts at `/kp/lan/v1/resume`. Each accepted attempt gets a new
-/// random signaling session ID before the peer's SDP offer is read. Signaling
-/// only creates a carrier; the caller must still run a fresh authenticated
-/// Noise reconnect against its persisted trust record.
-pub struct ReconnectHost {
-    listener: TcpListener,
-    address: IpAddr,
-    accept_state: AsyncMutex<ReconnectAcceptState>,
 }
 
 /// Process-owned wildcard LAN endpoint for reconnecting authorized peers.
@@ -362,65 +348,6 @@ struct ReconnectAcceptState {
     last_accepted_at: Option<Instant>,
 }
 
-impl ReconnectHost {
-    /// Bind a persistent resume listener to an explicitly selected LAN address.
-    ///
-    /// The caller announces the returned ephemeral port only inside the
-    /// authenticated session hello. This host does not advertise a pairing
-    /// service through mDNS.
-    pub async fn bind(address: IpAddr) -> Result<Self, LanError> {
-        if !is_supported_address(address) {
-            return Err(LanError::InvalidAddress);
-        }
-        let listener = TcpListener::bind(SocketAddr::new(address, 0))
-            .await
-            .map_err(|_| LanError::Bind)?;
-        tracing::info!("LAN reconnect listener ready");
-        Ok(Self {
-            listener,
-            address,
-            accept_state: AsyncMutex::new(ReconnectAcceptState {
-                last_accepted_at: None,
-            }),
-        })
-    }
-
-    /// Return the ephemeral TCP port used for reconnect signaling.
-    #[must_use]
-    pub fn port(&self) -> u16 {
-        self.listener
-            .local_addr()
-            .map(|address| address.port())
-            .unwrap_or_default()
-    }
-
-    /// Accept one reconnect attempt while retaining the listener for later attempts.
-    ///
-    /// Only one negotiation runs at a time. Accepted TCP attempts are spaced by
-    /// at least two seconds; a 30-second deadline then covers WebSocket
-    /// signaling, ICE gathering, and DataChannel opening.
-    pub async fn accept(&self) -> Result<([u8; 16], WebRtcTransport), LanError> {
-        let mut state = self.accept_state.lock().await;
-        if let Some(last_accepted_at) = state.last_accepted_at {
-            sleep_until(last_accepted_at + RECONNECT_ACCEPT_INTERVAL).await;
-        }
-        let (socket, remote) = self
-            .listener
-            .accept()
-            .await
-            .map_err(|_| LanError::Signaling)?;
-        state.last_accepted_at = Some(Instant::now());
-        let negotiation =
-            negotiate_socket(socket, remote, self.address, SignalingEndpoint::Reconnect);
-        match timeout(SIGNALING_TIMEOUT, negotiation).await {
-            Ok(Ok((_, Some(session_id), transport))) => Ok((session_id, transport)),
-            Ok(Ok((_, None, _))) => Err(LanError::InvalidSession),
-            Ok(Err(error)) => Err(error),
-            Err(_) => at_stage(Err(LanError::Timeout), "negotiation_deadline"),
-        }
-    }
-}
-
 impl LanHost {
     /// Bind a signaling listener to an explicit loopback or LAN address.
     ///
@@ -617,7 +544,6 @@ impl LanHost {
 #[derive(Clone)]
 enum SignalingEndpoint {
     Pairing([u8; 16]),
-    Reconnect,
     DurableResume(Arc<dyn Fn([u8; 32]) -> bool + Send + Sync>),
 }
 
@@ -648,9 +574,6 @@ async fn negotiate_socket(
                     SignalingEndpoint::Pairing(session_id) => {
                         request.uri().path() == signaling_path(session_id)
                             && request.uri().query().is_none()
-                    }
-                    SignalingEndpoint::Reconnect => {
-                        request.uri().path() == RECONNECT_PATH && request.uri().query().is_none()
                     }
                     SignalingEndpoint::DurableResume(authorize) => {
                         if request.uri().query().is_some() {
@@ -689,10 +612,7 @@ async fn negotiate_socket(
         "websocket_upgrade",
     )?;
 
-    let is_resume = matches!(
-        endpoint,
-        SignalingEndpoint::Reconnect | SignalingEndpoint::DurableResume(_)
-    );
+    let is_resume = matches!(endpoint, SignalingEndpoint::DurableResume(_));
     let reconnect_session = if is_resume {
         let session_id = fresh_session_id()?;
         let session_hex = hex(&session_id);

@@ -3,7 +3,6 @@
 use crate::{SensitiveBytes, SensitiveText};
 use anyhow::{Context, Result, bail, ensure};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt::Write;
 use totp_rs::{Algorithm, Secret, TOTP};
@@ -21,8 +20,7 @@ pub const MAX_TOTP_EXTENSIONS: usize = 100;
 pub const MAX_TOTP_URI_BYTES: usize = 128 * 1024;
 
 /// Hash algorithm used to calculate a TOTP value.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TotpAlgorithm {
     Sha1,
     Sha256,
@@ -59,11 +57,10 @@ impl TotpAlgorithm {
     }
 }
 
-/// TOTP parameters stored inside the encrypted login payload.
+/// TOTP parameters read from a Base32 secret or an `otpauth` URI.
 ///
 /// `secret` is the canonical uppercase Base32 representation without padding.
-#[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct TotpConfig {
     pub secret: SensitiveText,
     #[zeroize(skip)]
@@ -75,10 +72,8 @@ pub struct TotpConfig {
     pub issuer: Option<SensitiveText>,
     pub account: Option<SensitiveText>,
     /// Original percent-encoded label path segment from an `otpauth` URI.
-    #[serde(default)]
     pub original_label: Option<SensitiveText>,
     /// Unknown URI parameters, retained in source order for lossless editing.
-    #[serde(default)]
     pub extensions: Vec<TotpUriParameter>,
 }
 
@@ -112,8 +107,7 @@ impl Default for TotpConfig {
 }
 
 /// An unknown `otpauth` query parameter preserved as decoded UTF-8.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Default, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct TotpUriParameter {
     pub key: SensitiveText,
     pub value: SensitiveText,

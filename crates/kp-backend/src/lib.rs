@@ -1,7 +1,7 @@
 //! The desktop backend without UI: profile paths, vault access, OpenPGP,
 //! keyring commands, backups, imports and private search.
 //!
-//! It was moved out of kp-desktop as is. The UI still installs hooks at
+//! The UI installs hooks at
 //! start-up, icon normalization
 //! ([`infrastructure::entry_icons::set_icon_normalizer`]), rasterization for
 //! the bus ([`infrastructure::entry_icons::set_icon_rasterizer`]) and the

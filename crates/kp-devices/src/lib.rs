@@ -4,14 +4,14 @@
 //! Applications feed it validated trusted identities and retain the returned
 //! session handle for the lifetime of a connection.
 
-/// Phone → Desktop vault-identity receiver (extension version 3).
 pub mod approvals;
+/// Phone → Desktop vault-identity receiver.
 pub mod synthetic_receive;
 /// Explicit synthetic provisioning sender, independent of UI and OpenPGP engines.
 pub mod synthetic_transfer;
 pub use synthetic_receive::{
-    INBOUND_KEY_TIMEOUT, INBOUND_KEY_TRANSFER_VERSION, InboundKeyMaterial, InboundTransferFailure,
-    InboundTransferPhase, InboundTransferProgress,
+    INBOUND_KEY_TIMEOUT, InboundKeyMaterial, InboundTransferFailure, InboundTransferPhase,
+    InboundTransferProgress,
 };
 use synthetic_receive::{InboundMaterialSlot, SyntheticTransferReceiver};
 pub use synthetic_transfer::{

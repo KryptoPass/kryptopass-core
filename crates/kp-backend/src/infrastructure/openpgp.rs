@@ -25,7 +25,7 @@ pub use isolated::IsolatedGnuPgOpenPgp;
 #[cfg(debug_assertions)]
 pub use synthetic::{SyntheticFixture, prepare_synthetic_transfer, synthetic_transfer_fingerprint};
 
-/// Receiving the vault identity from a paired phone (key transfer v3).
+/// Receiving the vault identity from a paired phone (key transfer).
 pub mod inbound_key;
 
 #[cfg(test)]

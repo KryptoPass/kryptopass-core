@@ -1,6 +1,6 @@
 //! Opening a private, durable SQLite connection.
 //!
-//! Same safeguards as the version 1 store: no symlinks, owner-only files,
+//! Safeguards: no symlinks, owner-only files,
 //! foreign keys on, full sync, untrusted schema and secure delete, so removed
 //! ciphertext is overwritten instead of left in free pages.
 

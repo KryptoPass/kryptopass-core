@@ -15,9 +15,8 @@ pub use restore::{RestoreFailure, restore_backup};
 
 pub(super) const MAX_BACKUP_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const MAX_BACKUP_CIPHERTEXT_BYTES: usize = 128 * 1024 * 1024 + 256 * 1024;
-/// Starts the plaintext of a backup. Older backups, in the format of the
-/// previous store, do not have it and are refused as invalid.
-pub(super) const BACKUP_MAGIC: &[u8] = b"KryptoPass backup 2\0";
+/// Starts the plaintext of a backup. A file without it is refused as invalid.
+pub(super) const BACKUP_MAGIC: &[u8] = b"KryptoPass backup 1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupPublishOutcome {

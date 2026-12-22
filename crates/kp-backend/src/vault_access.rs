@@ -179,7 +179,6 @@ pub fn open_session() -> Result<VaultSession> {
 pub fn open_existing_session(path: PathBuf) -> Result<VaultSession> {
     // It is not the active vault yet, so it starts with nothing open.
     let index = Arc::new(OpenIndex::closed());
-    kryptopass_app::upgrade_vault(&path, &Keyring::system())?;
     SqliteStore::open_existing(&path, identity()?).context("not a valid vault")?;
     VaultSession::open_shared(
         path,
@@ -199,7 +198,6 @@ pub fn open_background() -> Result<AppVault> {
 /// The store of the active vault, for a Sync session.
 pub fn open_sync_store() -> Result<SqliteStore> {
     let path = vault_path()?;
-    kryptopass_app::upgrade_vault(&path, &Keyring::system())?;
     Ok(SqliteStore::open_existing(&path, identity()?)
         .context("could not open the vault store")?
         .with_index(index_of(&path)))

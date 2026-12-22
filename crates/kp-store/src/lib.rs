@@ -18,7 +18,6 @@ mod read;
 mod schema;
 mod sync;
 pub mod trust;
-mod upgrade;
 pub(crate) mod write;
 
 use kryptopass_core::vault::{
@@ -37,7 +36,6 @@ use convert::{SqlResult, StoreResult};
 
 pub use kryptopass_core::util::MAX_CIPHERTEXT_BYTES;
 pub use kryptopass_index::OpenIndex;
-pub use upgrade::{needs_upgrade, upgrade};
 
 /// The vault store on one SQLite file. It signs the versions and deletion
 /// marks this device writes with `identity`, the device's Sync identity.

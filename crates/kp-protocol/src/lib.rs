@@ -163,14 +163,6 @@ pub enum MessagePayload {
     SyncCommit(proto::SyncCommit),
     /// Synchronization acknowledgement.
     SyncAck(proto::SyncAck),
-    /// Reserved key transfer offer; this crate performs no key operation.
-    KeyTransferOffer(proto::KeyTransferOffer),
-    /// Reserved key transfer fragment; this crate performs no key operation.
-    KeyTransferChunk(proto::KeyTransferChunk),
-    /// Reserved key transfer completion; this crate performs no key operation.
-    KeyTransferComplete(proto::KeyTransferComplete),
-    /// Reserved key transfer abort; this crate performs no key operation.
-    KeyTransferAbort(proto::KeyTransferAbort),
     /// Synthetic-only key-transfer offer; no production key operations.
     SyntheticKeyOffer(proto::SyntheticKeyOffer),
     /// Synthetic-only key-transfer decision; no production key operations.
@@ -224,10 +216,6 @@ impl MessagePayload {
             Self::SyncChunk(message) => message.encode_to_vec(),
             Self::SyncCommit(message) => message.encode_to_vec(),
             Self::SyncAck(message) => message.encode_to_vec(),
-            Self::KeyTransferOffer(message) => message.encode_to_vec(),
-            Self::KeyTransferChunk(message) => message.encode_to_vec(),
-            Self::KeyTransferComplete(message) => message.encode_to_vec(),
-            Self::KeyTransferAbort(message) => message.encode_to_vec(),
             Self::SyntheticKeyOffer(message) => message.encode_to_vec(),
             Self::SyntheticKeyDecision(message) => message.encode_to_vec(),
             Self::SyntheticKeyChunk(message) => message.encode_to_vec(),
@@ -263,10 +251,6 @@ impl fmt::Debug for MessagePayload {
             Self::SyncChunk(_) => "SyncChunk",
             Self::SyncCommit(_) => "SyncCommit",
             Self::SyncAck(_) => "SyncAck",
-            Self::KeyTransferOffer(_) => "KeyTransferOffer",
-            Self::KeyTransferChunk(_) => "KeyTransferChunk",
-            Self::KeyTransferComplete(_) => "KeyTransferComplete",
-            Self::KeyTransferAbort(_) => "KeyTransferAbort",
             Self::SyntheticKeyOffer(_) => "SyntheticKeyOffer",
             Self::SyntheticKeyDecision(_) => "SyntheticKeyDecision",
             Self::SyntheticKeyChunk(_) => "SyntheticKeyChunk",
@@ -567,7 +551,7 @@ pub fn channel_for_type(type_value: i32) -> Result<Channel, ProtocolError> {
     match Type::try_from(type_value)
         .map_err(|_| ProtocolError::UnknownMessageType { value: type_value })?
     {
-        Type::SyncChunk | Type::KeyTransferChunk | Type::SyntheticKeyChunk => Ok(Channel::Data),
+        Type::SyncChunk | Type::SyntheticKeyChunk => Ok(Channel::Data),
         Type::Unspecified => Err(ProtocolError::UnknownMessageType { value: type_value }),
         _ => Ok(Channel::Control),
     }
@@ -615,10 +599,6 @@ fn message_type_name(message_type: proto::MessageType) -> &'static str {
         Type::SyncChunk => "SyncChunk",
         Type::SyncCommit => "SyncCommit",
         Type::SyncAck => "SyncAck",
-        Type::KeyTransferOffer => "KeyTransferOffer",
-        Type::KeyTransferChunk => "KeyTransferChunk",
-        Type::KeyTransferComplete => "KeyTransferComplete",
-        Type::KeyTransferAbort => "KeyTransferAbort",
         Type::SyntheticKeyOffer => "SyntheticKeyOffer",
         Type::SyntheticKeyDecision => "SyntheticKeyDecision",
         Type::SyntheticKeyChunk => "SyntheticKeyChunk",
@@ -685,32 +665,6 @@ fn decode_payload(type_value: i32, bytes: &[u8]) -> Result<MessagePayload, Proto
         Type::SyncChunk => decode!(proto::SyncChunk, SyncChunk, validate_sync_chunk),
         Type::SyncCommit => decode!(proto::SyncCommit, SyncCommit, validate_sync_commit),
         Type::SyncAck => decode!(proto::SyncAck, SyncAck, validate_sync_ack),
-        Type::KeyTransferOffer => {
-            decode!(
-                proto::KeyTransferOffer,
-                KeyTransferOffer,
-                validate_key_transfer_offer
-            )
-        }
-        Type::KeyTransferChunk => {
-            decode!(
-                proto::KeyTransferChunk,
-                KeyTransferChunk,
-                validate_key_transfer_chunk
-            )
-        }
-        Type::KeyTransferComplete => decode!(
-            proto::KeyTransferComplete,
-            KeyTransferComplete,
-            validate_key_transfer_complete
-        ),
-        Type::KeyTransferAbort => {
-            decode!(
-                proto::KeyTransferAbort,
-                KeyTransferAbort,
-                validate_key_transfer_abort
-            )
-        }
         Type::SyntheticKeyOffer => decode!(
             proto::SyntheticKeyOffer,
             SyntheticKeyOffer,
@@ -784,9 +738,7 @@ fn preflight_payload(type_value: i32, payload: &[u8]) -> Result<(), ProtocolErro
     };
     let is_chunk = matches!(
         proto::MessageType::try_from(type_value),
-        Ok(proto::MessageType::SyncChunk
-            | proto::MessageType::KeyTransferChunk
-            | proto::MessageType::SyntheticKeyChunk)
+        Ok(proto::MessageType::SyncChunk | proto::MessageType::SyntheticKeyChunk)
     );
     let mut offset = 0usize;
     let mut repeated_count = 0usize;
@@ -987,6 +939,11 @@ fn validate_session_hello(value: &proto::SessionHello) -> Result<(), ProtocolErr
         });
     }
     require_id(&value.device_id, 32, "device_id")?;
+    if value.synthetic_key_transfer_version > 1 {
+        return Err(ProtocolError::InvalidField {
+            field: "synthetic_key_transfer_version",
+        });
+    }
     if value.vault_keys_version > 1 {
         return Err(ProtocolError::InvalidField {
             field: "vault_keys_version",
@@ -1302,43 +1259,6 @@ fn validate_sync_ack(value: &proto::SyncAck) -> Result<(), ProtocolError> {
         .map_err(|_| ProtocolError::InvalidField { field: "status" })?;
     if status == proto::AckStatus::Unspecified {
         return Err(ProtocolError::InvalidField { field: "status" });
-    }
-    Ok(())
-}
-
-fn validate_key_transfer_offer(value: &proto::KeyTransferOffer) -> Result<(), ProtocolError> {
-    require_id(&value.transfer_id, 16, "transfer_id")?;
-    require_fingerprint(&value.openpgp_fingerprint)?;
-    if value.total_size == 0 || value.total_size > MAX_TRANSFER_SIZE as u64 {
-        return Err(ProtocolError::InvalidField {
-            field: "total_size",
-        });
-    }
-    Ok(())
-}
-
-fn validate_key_transfer_chunk(value: &proto::KeyTransferChunk) -> Result<(), ProtocolError> {
-    validate_chunk_fields(
-        &value.transfer_id,
-        value.chunk_index,
-        value.chunk_count,
-        value.total_size,
-        &value.sha256_digest,
-        &value.data,
-    )
-}
-
-fn validate_key_transfer_complete(value: &proto::KeyTransferComplete) -> Result<(), ProtocolError> {
-    require_id(&value.transfer_id, 16, "transfer_id")?;
-    require_fingerprint(&value.openpgp_fingerprint)
-}
-
-fn validate_key_transfer_abort(value: &proto::KeyTransferAbort) -> Result<(), ProtocolError> {
-    require_id(&value.transfer_id, 16, "transfer_id")?;
-    let code = proto::AbortCode::try_from(value.code)
-        .map_err(|_| ProtocolError::InvalidField { field: "code" })?;
-    if code == proto::AbortCode::Unspecified {
-        return Err(ProtocolError::InvalidField { field: "code" });
     }
     Ok(())
 }

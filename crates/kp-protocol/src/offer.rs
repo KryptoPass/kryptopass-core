@@ -1,4 +1,4 @@
-//! The one QR format: `kp2:` followed by a [`proto::PairingOffer`] in
+//! The one QR format: `kp1:` followed by a [`proto::PairingOffer`] in
 //! unpadded base64url.
 //!
 //! An offer only says where the offering device listens and, for a first
@@ -12,9 +12,9 @@ use zeroize::Zeroizing;
 use crate::{ProtocolError, proto, require_id, validate_pairing_invite, validate_relay_origin};
 
 /// Text in front of every offer.
-pub const OFFER_PREFIX: &str = "kp2:";
+pub const OFFER_PREFIX: &str = "kp1:";
 /// Version carried inside the offer.
-pub const OFFER_VERSION: u32 = 2;
+pub const OFFER_VERSION: u32 = 1;
 /// Longest accepted offer, prefix included. A full offer is about 700.
 pub const MAX_OFFER_CHARS: usize = 2048;
 /// Most LAN endpoints in one offer.

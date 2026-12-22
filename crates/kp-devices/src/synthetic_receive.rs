@@ -1,5 +1,5 @@
 //! Bounded receiver for the phone → Desktop vault-identity transfer
-//! (extension version 3, `key_purpose = 1`). Human authorization, OpenPGP
+//! (`key_purpose = 1`). Human authorization, OpenPGP
 //! validation, GnuPG import and challenge decryption remain application duties;
 //! this actor only enforces the wire contract and keeps the received bytes in
 //! zeroizing memory until the application takes them.
@@ -13,8 +13,6 @@ use std::sync::{Arc, Mutex};
 use tokio::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// First negotiated version that permits the phone → Desktop direction.
-pub const INBOUND_KEY_TRANSFER_VERSION: u32 = 3;
 /// Lifetime of one inbound operation from the offer, including the human
 /// decision, GnuPG import and pinentry.
 pub const INBOUND_KEY_TIMEOUT: Duration = Duration::from_secs(300);
@@ -128,7 +126,7 @@ pub(crate) type InboundMaterialSlot = Arc<Mutex<Option<InboundKeyMaterial>>>;
 /// Why an offer was answered with an abort instead of opening an operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OfferRefusal {
-    /// The session did not negotiate version 3.
+    /// The session did not negotiate the extension.
     Unsupported,
     /// Purpose, sizes, id or fingerprint were invalid.
     Invalid,
@@ -190,11 +188,8 @@ impl SyntheticTransferReceiver {
         other_direction_busy: bool,
         now: Instant,
     ) -> Result<(), OfferRefusal> {
-        if self.version < INBOUND_KEY_TRANSFER_VERSION {
-            tracing::warn!(
-                version = self.version,
-                "Inbound key transfer: offer refused, version 3 not negotiated"
-            );
+        if self.version == 0 {
+            tracing::warn!("Inbound key transfer: offer refused, extension not negotiated");
             return Err(OfferRefusal::Unsupported);
         }
         let reason = if offer.key_purpose != VAULT_IDENTITY_PURPOSE {

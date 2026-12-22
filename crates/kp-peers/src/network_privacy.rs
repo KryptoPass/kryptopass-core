@@ -11,8 +11,8 @@ use kryptopass_net::NetworkPrivacyPolicy;
 
 use super::PeerError;
 
-/// Persisted file name; renaming it drops the choices saved under the old one.
-const FILE: &str = "network-settings-v3.json";
+/// Persisted file name.
+const FILE: &str = "network-settings-v1.json";
 /// Longest interface name kept; Linux allows 15 bytes.
 const MAX_INTERFACE_NAME: usize = 64;
 const MAX_BYTES: u64 = 16 * 1024;
@@ -50,7 +50,7 @@ pub fn load_network_privacy_settings(
     let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| PeerError::Profile)?;
     let fields = value.as_object().ok_or(PeerError::Profile)?;
-    if fields.len() != 4 || value["v"].as_u64() != Some(3) {
+    if fields.len() != 4 || value["v"].as_u64() != Some(1) {
         return Err(PeerError::Profile);
     }
     let mut policy: NetworkPrivacyPolicy =
@@ -89,7 +89,7 @@ pub fn save_network_privacy_settings(
     let path = settings_path(profile_directory)?;
     let directory = path.parent().ok_or(PeerError::Profile)?;
     let value = serde_json::json!({
-        "v": 3,
+        "v": 1,
         "policy": settings.policy,
         "lan_interface": settings.lan_interface,
         "server": settings.server.host(),

@@ -1,5 +1,5 @@
 //! Golden vectors of the signed objects, shared with the Kotlin implementation
-//! (`kryptopass-android/fixtures/sync/versions-v2.json`). Regenerate with
+//! (`kryptopass-android/fixtures/sync/versions-v1.json`). Regenerate with
 //! `KP_WRITE_SYNC_VECTORS=1`; a change here is a change of the wire contract.
 
 #![allow(clippy::expect_used, reason = "fixture setup in a test")]
@@ -125,7 +125,7 @@ fn vectors() -> Value {
 }
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/versions-v2.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/versions-v1.json")
 }
 
 #[test]

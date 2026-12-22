@@ -1,8 +1,7 @@
 //! Bounded sender for explicitly negotiated OpenPGP key provisioning: the
-//! synthetic fixture (extension version 1) or the sender's vault identity
-//! (version 2). Version 3 adds the reverse direction, handled by
-//! `synthetic_receive`. OpenPGP export, human authorization and durable import
-//! remain application duties.
+//! synthetic fixture or the sender's vault identity. The reverse direction is
+//! handled by `synthetic_receive`. OpenPGP export, human authorization and
+//! durable import remain application duties.
 
 use kryptopass_protocol::{MessagePayload, proto};
 use sha2::{Digest, Sha256};
@@ -16,9 +15,8 @@ pub const SYNTHETIC_KEY_MAX_BYTES: usize = 1024 * 1024;
 pub const SYNTHETIC_KEY_CHUNK_BYTES: usize = 32 * 1024;
 /// Lifetime of one operation, including both human decisions.
 pub const SYNTHETIC_KEY_TIMEOUT: Duration = Duration::from_secs(120);
-/// Highest extension version this endpoint negotiates. Version 3 also lets
-/// the phone send its vault identity to Desktop; this sender is unchanged.
-pub const KEY_TRANSFER_VERSION: u32 = 3;
+/// Extension version this endpoint negotiates; 0 on the wire means unsupported.
+pub const KEY_TRANSFER_VERSION: u32 = 1;
 
 /// What the offered key is; the receiver applies a different policy to each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,13 +32,6 @@ impl KeyTransferPurpose {
         match self {
             Self::SyntheticFixture => 0,
             Self::VaultIdentity => 1,
-        }
-    }
-
-    const fn minimum_version(self) -> u32 {
-        match self {
-            Self::SyntheticFixture => 1,
-            Self::VaultIdentity => 2,
         }
     }
 }
@@ -79,10 +70,9 @@ pub struct SyntheticTransferProgress {
     pub phase: SyntheticTransferPhase,
     /// Identifier of the operation, if one was started in this session.
     pub transfer_id: Option<[u8; 16]>,
-    /// Extension version both endpoints negotiated; 2 also accepts the vault
-    /// identity, 3 also the phone → Desktop direction.
+    /// Extension version both endpoints negotiated; 0 when unsupported.
     pub version: u32,
-    /// Why the peer announced no key transfer (0 unknown or older build, 1 no enrolled strong
+    /// Why the peer announced no key transfer (0 unknown, 1 no enrolled strong
     /// biometric, 2 identity store full, 3 other); only meaningful while `version` is 0.
     pub peer_unavailable_reason: u32,
     /// The phone → Desktop operation of this session, if one was offered.
@@ -114,7 +104,6 @@ pub enum SyntheticTransferError {
 /// session and an explicit local command; chunks also require remote acceptance.
 pub struct SyntheticKeyTransferSend {
     offer: proto::SyntheticKeyOffer,
-    purpose: KeyTransferPurpose,
     key: Zeroizing<Vec<u8>>,
     challenge_sha256: [u8; 32],
 }
@@ -167,7 +156,6 @@ impl SyntheticKeyTransferSend {
                 encrypted_challenge,
                 key_purpose: purpose.wire(),
             },
-            purpose,
             key,
             challenge_sha256,
         })
@@ -193,7 +181,6 @@ pub enum SyntheticTransferOutbound {
 /// A one-operation sender. Session generation and trust are enforced by its owner.
 pub struct SyntheticTransferSender {
     progress: SyntheticTransferProgress,
-    version: u32,
     prepared: Option<SyntheticKeyTransferSend>,
     deadline: Option<Instant>,
     next_chunk: usize,
@@ -212,7 +199,6 @@ impl SyntheticTransferSender {
     pub fn with_version(version: u32) -> Self {
         let supported = version != 0;
         Self {
-            version,
             progress: SyntheticTransferProgress {
                 phase: if supported {
                     SyntheticTransferPhase::Ready
@@ -250,9 +236,7 @@ impl SyntheticTransferSender {
         prepared: SyntheticKeyTransferSend,
         now: Instant,
     ) -> Result<SyntheticTransferOutbound, SyntheticTransferError> {
-        if self.progress.phase == SyntheticTransferPhase::Unsupported
-            || self.version < prepared.purpose.minimum_version()
-        {
+        if self.progress.phase == SyntheticTransferPhase::Unsupported {
             return Err(SyntheticTransferError::Unsupported);
         }
         if self.used || self.progress.phase != SyntheticTransferPhase::Ready {

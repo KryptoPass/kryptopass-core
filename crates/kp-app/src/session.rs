@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kryptopass_core::vault::{Cipher, TemplateRegistry, Vault};
+use kryptopass_core::vault::{TemplateRegistry, Vault};
 use kryptopass_identity::DeviceIdentity;
 use kryptopass_openpgp::{Fingerprint, Keyring, KeyringCipher, Unlock};
 use kryptopass_store::{OpenIndex, SqliteStore};
@@ -54,7 +54,6 @@ impl VaultSession {
         index: Arc<OpenIndex>,
     ) -> Result<Self, AppError> {
         let path = path.into();
-        upgrade_vault(&path, &keyring)?;
         let store = SqliteStore::open(&path, Arc::clone(&identity))
             .map_err(AppError::Store)?
             .with_index(Arc::clone(&index));
@@ -153,25 +152,4 @@ pub(crate) fn background_vault(
         .with_index(index);
     let cipher = KeyringCipher::new(keyring.clone(), Unlock::Cached);
     Ok(Vault::new(store, cipher, templates))
-}
-
-/// Brings the store at `path` to the current version, if it is of the one
-/// before. Its names are encrypted to this device's keys, which needs no
-/// passphrase; a key that cannot be encrypted to gets its index rebuilt later.
-pub fn upgrade_vault(path: &Path, keyring: &Keyring) -> Result<(), AppError> {
-    if !kryptopass_store::needs_upgrade(path).map_err(AppError::Store)? {
-        return Ok(());
-    }
-    let cipher = KeyringCipher::new(keyring.clone(), Unlock::Cached);
-    let keys = cipher.secret_keys().unwrap_or_else(|error| {
-        tracing::warn!(%error, "own keys unavailable; the index will be rebuilt");
-        Vec::new()
-    });
-    kryptopass_store::upgrade(path, &keys, |key, plaintext| {
-        cipher
-            .encrypt_index(plaintext.as_slice(), key)
-            .inspect_err(|error| tracing::warn!(%error, "the index was not encrypted to a key"))
-            .ok()
-    })
-    .map_err(AppError::Store)
 }

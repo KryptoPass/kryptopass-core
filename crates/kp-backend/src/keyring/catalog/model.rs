@@ -14,7 +14,7 @@ pub struct Catalog {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Identity {
     pub(super) label: String,
     pub own: Option<bool>,

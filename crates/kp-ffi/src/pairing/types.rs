@@ -248,8 +248,8 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiTrustError {
     }
 }
 
-/// Why a pairing or a session operation failed. Same categories as the app's
-/// former Kotlin implementation; no secrets, no peer text.
+/// Why a pairing or a session operation failed: categories only, no secrets,
+/// no peer text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum FfiPairingError {
     #[error("invalid input")]

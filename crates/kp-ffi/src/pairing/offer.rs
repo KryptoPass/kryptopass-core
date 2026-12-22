@@ -1,4 +1,4 @@
-//! The `kp2:` QR code, decoded and encoded by the same codec Desktop uses.
+//! The `kp1:` QR code, decoded and encoded by the same codec Desktop uses.
 //!
 //! The invitation inside carries a bearer token: the app keeps these values
 //! only while it pairs, wipes them afterwards, and never logs them.
@@ -31,7 +31,7 @@ pub struct FfiPairingOffer {
     pub room: Option<Vec<u8>>,
 }
 
-/// Decode and validate QR text. Anything but a valid `kp2:` offer is
+/// Decode and validate QR text. Anything but a valid `kp1:` offer is
 /// `InvalidInput`; the reason is logged without the text.
 #[uniffi::export]
 pub fn decode_pairing_offer(code: String) -> Result<FfiPairingOffer, FfiPairingError> {

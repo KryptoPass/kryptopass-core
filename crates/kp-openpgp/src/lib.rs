@@ -1,7 +1,6 @@
 //! OpenPGP for KryptoPass: the single entry point to every OpenPGP engine.
 //!
-//! Phase 1 holds only the GnuPG engine (`backends::gpgme`), moved unchanged
-//! from kp-keyring. Typed management of the local OpenPGP keyring follows.
+//! The engine is GnuPG (`backends::gpgme`).
 //!
 //! [`Keyring`] is the only entry point. Every operation takes validated
 //! values ([`Fingerprint`], [`UserId`], [`Expiry`], ...) instead of JSON or
@@ -26,8 +25,8 @@ mod error;
 pub mod platform;
 mod types;
 
-// The gpgme modules keep their former crate-root paths (`crate::keyring`,
-// `crate::crypto`, ...) so the files moved from kp-keyring stay unchanged.
+// The gpgme modules are reached from the crate root (`crate::keyring`,
+// `crate::crypto`, ...).
 use backends::gpgme::{
     agent, backend, crypto, files, gpg_cli, keyring, model, operation, revocation,
 };

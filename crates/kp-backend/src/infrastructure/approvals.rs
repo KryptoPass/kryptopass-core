@@ -315,8 +315,8 @@ fn is_keygrip(key: &str) -> bool {
 
 /// Caller-derived fields for an [`ApprovalAsk`].
 ///
-/// [`CallerFields::empty`] mirrors a legacy request: everything blank and
-/// `Unspecified`, so Android clients keep working unchanged.
+/// [`CallerFields::empty`] is a request with no caller context: everything
+/// blank and `Unspecified`.
 struct CallerFields {
     requester: String,
     action: ApprovalAction,
@@ -360,8 +360,7 @@ impl CallerFields {
 
 fn approval_action(action: CallerAction) -> ApprovalAction {
     // There is no dedicated wire code for `Unknown`; it travels as
-    // `Unspecified` (0) like a legacy request, while `requester` still carries
-    // the human summary.
+    // `Unspecified` (0), while `requester` still carries the human summary.
     match action {
         CallerAction::Unknown => ApprovalAction::Unspecified,
         CallerAction::GitCommitSign => ApprovalAction::GitCommitSign,

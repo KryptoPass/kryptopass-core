@@ -23,7 +23,7 @@ struct ActiveVaultConfig {
 }
 
 /// First-run state of this installation, independent of how full the vault is.
-/// The vault's own settings, such as its primary key, live inside the vault.
+/// The vault's own settings, such as its default recipients, live inside the vault.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct SetupState {
     pub version: u32,

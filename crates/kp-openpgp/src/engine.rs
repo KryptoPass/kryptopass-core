@@ -1,9 +1,8 @@
 //! What every OpenPGP engine offers, whichever library runs it.
 //!
-//! Phase 1 defines only encryption, the part the vault port
-//! (`kryptopass_core::vault::Cipher`) needs. Key management, engine
-//! capabilities and key custody are designed in phase 2, with a second
-//! engine to compare against, so they do not copy GnuPG's shape.
+//! Only encryption is defined here, the part the vault port
+//! (`kryptopass_core::vault::Cipher`) needs, so that the trait does not copy
+//! GnuPG's shape.
 
 use kryptopass_secure_memory::SensitiveBytes;
 

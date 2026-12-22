@@ -1,8 +1,4 @@
 //! Private store files, ownership checks, and filesystem permissions.
-//!
-//! Copied unchanged from `kp-desktop/src/storage/filesystem.rs`, which is
-//! removed when the app switches to this store; until then both must change
-//! together.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::fs::{self, File, OpenOptions};
