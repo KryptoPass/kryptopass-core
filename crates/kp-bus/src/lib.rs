@@ -100,6 +100,9 @@ pub trait Host: Send + Sync + 'static {
     /// Puts an approved secret on the owner's clipboard, which clears it on
     /// its own timer. Called from the bus thread.
     fn copy_secret(&self, value: Zeroizing<String>);
+    /// Seconds until the owner clears a copied value; 0 if it does not.
+    /// Called from the bus thread.
+    fn clipboard_seconds(&self) -> u32;
 }
 
 /// Read access to the open vault. Called on a blocking thread.
@@ -287,6 +290,18 @@ pub enum Answer {
     AllowItem,
     /// `secret`: every item, for this program, until the vault locks.
     AllowProgram,
+}
+
+/// How often one of KryptoPass's own programs asks before copying a secret.
+/// A program without a choice asks for each entry and may be allowed all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyConfirmation {
+    /// Never while the vault is open.
+    Automatic,
+    /// The first copy can allow every entry until the vault locks.
+    Session,
+    /// Every entry needs its own approval.
+    EachEntry,
 }
 
 /// One of KryptoPass's own helpers: its exact executable and how to call it.
@@ -689,6 +704,21 @@ impl Service {
     /// Current permissions for the owner's settings window.
     pub fn grants(&self) -> Grants {
         self.shared.policy().grants()
+    }
+
+    /// How `program` asks before copying, if the owner chose it.
+    pub fn copy_confirmation(&self, program: &str) -> Option<CopyConfirmation> {
+        self.shared
+            .policy()
+            .confirmation(std::path::Path::new(program))
+    }
+
+    /// Sets how `program` asks before copying and drops its permissions.
+    pub fn set_copy_confirmation(&self, program: &std::path::Path, choice: CopyConfirmation) {
+        if self.shared.policy().set_confirmation(program, choice) {
+            tracing::info!(phase = "bus", program = %program.display(), ?choice, "copy confirmation set");
+            self.shared.dispatch(Action::GrantsChanged);
+        }
     }
 
     /// Forgets a program's remembered search access.

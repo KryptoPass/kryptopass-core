@@ -81,10 +81,19 @@ impl Items {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<(), Error> {
-        let (caller, value) = self.shared.reveal(connection, &header, &id, &field).await?;
+        let (caller, value) = self
+            .shared
+            .reveal(connection, &header, &id, &field, Delivery::Copy)
+            .await?;
         self.shared.host.copy_secret(value);
         record_delivery(caller.program(), &field, "copy");
         Ok(())
+    }
+
+    /// Level 1: seconds a copied value stays on the clipboard; 0 if the
+    /// owner does not clear it.
+    fn clipboard_seconds(&self) -> u32 {
+        self.shared.host.clipboard_seconds()
     }
 
     /// Level 3: the value comes through a pipe, never inside the message.
@@ -95,7 +104,10 @@ impl Items {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<zbus::zvariant::OwnedFd, Error> {
-        let (caller, value) = self.shared.reveal(connection, &header, &id, &field).await?;
+        let (caller, value) = self
+            .shared
+            .reveal(connection, &header, &id, &field, Delivery::Read)
+            .await?;
         let (mut writer, reader) =
             std::os::unix::net::UnixStream::pair().map_err(|_| Error::Busy("pipe".into()))?;
         {
@@ -108,6 +120,15 @@ impl Items {
         record_delivery(caller.program(), &field, "read");
         Ok(OwnedFd::from(reader).into())
     }
+}
+
+/// How a secret leaves the vault.
+#[derive(Clone, Copy)]
+enum Delivery {
+    /// The owner puts it on the clipboard.
+    Copy,
+    /// The caller receives it.
+    Read,
 }
 
 pub(crate) struct Approvals {
@@ -173,6 +194,7 @@ impl Shared {
         header: &Header<'_>,
         id: &str,
         field: &str,
+        delivery: Delivery,
     ) -> Result<(Caller, zeroize::Zeroizing<String>), Error> {
         check_item_id(id)?;
         if !matches!(field, "password" | "username" | "totp") {
@@ -185,14 +207,23 @@ impl Shared {
         if !item.fields.iter().any(|known| known == field) {
             return Err(Error::NotFound("field".into()));
         }
-        if !self.policy().may_reveal(caller.program(), id) {
+        let allowed = match delivery {
+            Delivery::Copy => self.policy().may_copy(caller.program(), id),
+            Delivery::Read => self.policy().may_reveal(caller.program(), id),
+        };
+        if !allowed {
             match self.ask("secret", &caller, &item.title, field).await? {
                 Answer::AllowItem => {
                     self.policy().allow_item(caller.program(), id, &item.title);
                     self.dispatch(Action::GrantsChanged);
                 }
                 Answer::AllowProgram => {
-                    self.policy().allow_program(caller.program());
+                    {
+                        let mut policy = self.policy();
+                        if !policy.allow_program(caller.program()) {
+                            policy.allow_item(caller.program(), id, &item.title);
+                        }
+                    }
                     self.dispatch(Action::GrantsChanged);
                 }
                 _ => return Err(Error::Denied("secret".into())),

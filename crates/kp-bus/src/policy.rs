@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{Answer, Approval, EntryGrant, Grants};
+use crate::{Answer, Approval, CopyConfirmation, EntryGrant, Grants};
 
 /// How many approvals may wait at once; more callers get `Busy`.
 pub(crate) const MAX_PENDING: usize = 8;
@@ -27,6 +27,8 @@ pub(crate) struct Policy {
     program_secrets: BTreeSet<PathBuf>,
     /// `(program, item id)` → item title shown in the permissions settings.
     item_secrets: BTreeMap<(PathBuf, String), String>,
+    /// How often each of KryptoPass's own programs asks before copying.
+    confirmations: BTreeMap<PathBuf, CopyConfirmation>,
     pub(crate) pending: BTreeMap<String, Pending>,
     next_id: u64,
 }
@@ -52,6 +54,29 @@ impl Policy {
         }
     }
 
+    pub(crate) fn confirmation(&self, program: &Path) -> Option<CopyConfirmation> {
+        self.confirmations.get(program).copied()
+    }
+
+    /// Permissions given under the previous choice end, so a stricter one
+    /// applies at once. False if nothing changed.
+    pub(crate) fn set_confirmation(&mut self, program: &Path, choice: CopyConfirmation) -> bool {
+        if self.confirmation(program) == Some(choice) {
+            return false;
+        }
+        self.confirmations.insert(program.to_path_buf(), choice);
+        self.program_secrets.remove(program);
+        self.item_secrets.retain(|(known, _), _| known != program);
+        true
+    }
+
+    /// Whether the owner may copy without asking. Only for the clipboard: a
+    /// program that wants the value itself always needs a grant.
+    pub(crate) fn may_copy(&self, program: &Path, item: &str) -> bool {
+        self.confirmation(program) == Some(CopyConfirmation::Automatic)
+            || self.may_reveal(program, item)
+    }
+
     pub(crate) fn may_reveal(&self, program: &Path, item: &str) -> bool {
         self.program_secrets.contains(program)
             || self
@@ -64,8 +89,13 @@ impl Policy {
             .insert((program.to_path_buf(), item.to_owned()), title.to_owned());
     }
 
-    pub(crate) fn allow_program(&mut self, program: &Path) {
+    /// False if this program must be approved entry by entry.
+    pub(crate) fn allow_program(&mut self, program: &Path) -> bool {
+        if self.confirmation(program) == Some(CopyConfirmation::EachEntry) {
+            return false;
+        }
         self.program_secrets.insert(program.to_path_buf());
+        true
     }
 
     pub(crate) fn grants(&self) -> Grants {
@@ -162,4 +192,57 @@ pub(crate) fn now() -> i64 {
 /// sensitive, and the access log belongs encrypted in the vault (roadmap P5).
 pub(crate) fn record_delivery(program: &Path, field: &str, how: &str) {
     tracing::info!(phase = "bus", program = %program.display(), field, how, "secret delivered");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RUNNER: &str = "/usr/bin/kryptopass-krunner";
+    const OTHER: &str = "/usr/bin/other";
+
+    fn policy(choice: CopyConfirmation) -> Policy {
+        let mut policy = Policy::new(vec![PathBuf::from(RUNNER)], None);
+        policy.set_confirmation(Path::new(RUNNER), choice);
+        policy
+    }
+
+    #[test]
+    fn automatic_copies_but_never_hands_over_the_value() {
+        let policy = policy(CopyConfirmation::Automatic);
+        assert!(policy.may_copy(Path::new(RUNNER), "a"));
+        assert!(!policy.may_reveal(Path::new(RUNNER), "a"));
+        assert!(!policy.may_copy(Path::new(OTHER), "a"));
+    }
+
+    #[test]
+    fn one_approval_covers_the_session_until_lock() {
+        let mut policy = policy(CopyConfirmation::Session);
+        assert!(!policy.may_copy(Path::new(RUNNER), "a"));
+        assert!(policy.allow_program(Path::new(RUNNER)));
+        assert!(policy.may_copy(Path::new(RUNNER), "b"));
+        policy.lock();
+        assert!(!policy.may_copy(Path::new(RUNNER), "b"));
+    }
+
+    #[test]
+    fn each_entry_refuses_a_permission_for_all() {
+        let mut policy = policy(CopyConfirmation::EachEntry);
+        assert!(!policy.allow_program(Path::new(RUNNER)));
+        policy.allow_item(Path::new(RUNNER), "a", "A");
+        assert!(policy.may_copy(Path::new(RUNNER), "a"));
+        assert!(!policy.may_copy(Path::new(RUNNER), "b"));
+    }
+
+    #[test]
+    fn changing_the_choice_drops_only_that_programs_permissions() {
+        let mut policy = policy(CopyConfirmation::Session);
+        policy.allow_program(Path::new(RUNNER));
+        policy.allow_item(Path::new(RUNNER), "a", "A");
+        policy.allow_program(Path::new(OTHER));
+        assert!(policy.set_confirmation(Path::new(RUNNER), CopyConfirmation::EachEntry));
+        assert!(!policy.may_copy(Path::new(RUNNER), "a"));
+        assert!(policy.may_copy(Path::new(OTHER), "a"));
+        assert!(!policy.set_confirmation(Path::new(RUNNER), CopyConfirmation::EachEntry));
+    }
 }
