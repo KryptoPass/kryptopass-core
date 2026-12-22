@@ -13,6 +13,7 @@ name = "kryptopass_store"
 [dependencies]
 kp-process = { path = "../kp-process" }
 kryptopass-core = { package = "kp-core", path = "../kp-core" }
+kryptopass-index = { package = "kp-index", path = "../kp-index" }
 kp-template = { path = "../kp-template" }
 kryptopass-identity = { package = "kp-identity", path = "../kp-identity" }
 kryptopass-sync = { package = "kp-sync", path = "../kp-sync" }

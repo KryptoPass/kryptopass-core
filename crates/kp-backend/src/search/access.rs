@@ -42,6 +42,9 @@ pub fn is_unlocked() -> bool {
 }
 
 pub fn set_locked(locked: bool) {
+    if locked {
+        crate::vault_access::close_index();
+    }
     let mut access = ACCESS.lock().unwrap_or_else(|poison| poison.into_inner());
     access.unlocked = !locked;
     access.consumers.retain(|consumer| {

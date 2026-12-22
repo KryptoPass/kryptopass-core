@@ -24,9 +24,11 @@ anyhow = "1"
 serde_json = "1"
 thiserror = "2.0"
 tracing = "0.1"
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+rusqlite = { version = "0.41", default-features = false }
 tempfile = "3"
 kryptopass-sync = { package = "kp-sync", path = "../kp-sync" }
 

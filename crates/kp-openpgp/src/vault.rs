@@ -3,7 +3,7 @@
 //! Only compiled with the `vault` feature, so the keyring manager does not
 //! depend on the vault model.
 
-use kryptopass_core::util::MAX_CIPHERTEXT_BYTES;
+use kryptopass_core::util::{MAX_CIPHERTEXT_BYTES, MAX_INDEX_BYTES};
 use kryptopass_core::vault::{Cipher, CipherError};
 use kryptopass_core::{KeyFingerprint, MAX_CONTENT_BYTES, RecipientSet, SensitiveBytes};
 
@@ -61,6 +61,22 @@ impl Cipher for KeyringCipher {
         }
         self.keyring
             .decrypt(ciphertext, self.unlock, MAX_CONTENT_BYTES)
+            .map_err(cipher_error)
+    }
+
+    fn encrypt_index(
+        &self,
+        plaintext: &[u8],
+        key: &KeyFingerprint,
+    ) -> Result<Vec<u8>, CipherError> {
+        self.keyring
+            .encrypt(plaintext, &[fingerprint(key)?], MAX_INDEX_BYTES)
+            .map_err(cipher_error)
+    }
+
+    fn decrypt_index(&self, message: &[u8]) -> Result<SensitiveBytes, CipherError> {
+        self.keyring
+            .decrypt(message, self.unlock, MAX_INDEX_BYTES)
             .map_err(cipher_error)
     }
 

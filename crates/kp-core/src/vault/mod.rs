@@ -21,6 +21,7 @@ mod settings;
 mod sharing;
 mod state;
 mod store;
+mod summary;
 
 use std::sync::Arc;
 
@@ -39,9 +40,11 @@ pub use registry::TemplateRegistry;
 pub use settings::KeySettings;
 pub use state::{OpenedFolder, OpenedState, open_folder, open_state, seal_folder, seal_state};
 pub use store::{
-    AppendItem, Base, Change, FolderContents, IndexedFolder, IndexedVersion, LinkChange,
-    OpaqueItem, Parents, PutItem, SealedFolder, SealedRecord, SealedVersion, Store, StoreError,
+    AppendItem, Base, Change, FolderContents, IndexDraft, IndexedFolder, IndexedVersion,
+    LinkChange, OpaqueItem, Parents, PutItem, SealedFolder, SealedRecord, SealedVersion, Store,
+    StoreError,
 };
+pub use summary::Summary;
 
 /// An open vault: storage, the keys to read it and the templates it uses.
 pub struct Vault<S, C> {

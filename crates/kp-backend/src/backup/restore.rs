@@ -95,6 +95,9 @@ fn publish_restore_snapshot(output: &Path, database: &[u8]) -> Result<BackupPubl
         .context("could not stage the restored vault")?;
     drop(file);
     {
+        // A backup from the previous version is brought to this one.
+        kryptopass_app::upgrade_vault(&staged_database, &kryptopass_openpgp::Keyring::system())
+            .context(RestoreFailure::InvalidBackup)?;
         // Opening validates the file and its schema; closing folds its journal back.
         let _store = kryptopass_store::SqliteStore::open_existing(
             &staged_database,

@@ -57,21 +57,10 @@ pub fn credentials(vault: &AppVault, candidate: &Candidate) -> Result<Credential
         return Err(AppError::NotFillable);
     }
     let content = &item.content;
-    let by_token = |tokens: &[Autocomplete]| {
-        tokens.iter().find_map(|token| {
-            template
-                .fields()
-                .filter(|field| field.autocomplete == Some(*token))
-                .find_map(|field| first(content, field.id.as_str()))
-        })
-    };
     Ok(Credentials {
-        username: by_token(&[Autocomplete::Username, Autocomplete::Email]),
-        password: by_token(&[Autocomplete::CurrentPassword, Autocomplete::NewPassword]),
-        totp: template
-            .fields()
-            .filter(|field| field.field_type == FieldType::Totp)
-            .find_map(|field| first(content, field.id.as_str())),
+        username: username(content, template),
+        password: password(content, template),
+        totp: totp(content, template),
         urls: template
             .fields()
             .filter(|field| field.browser_match)
@@ -81,11 +70,48 @@ pub fn credentials(vault: &AppVault, candidate: &Candidate) -> Result<Credential
     })
 }
 
+pub(crate) fn username(content: &ItemContent, template: &Template) -> Option<SensitiveText> {
+    by_token(
+        content,
+        template,
+        &[Autocomplete::Username, Autocomplete::Email],
+    )
+}
+
+pub(crate) fn password(content: &ItemContent, template: &Template) -> Option<SensitiveText> {
+    by_token(
+        content,
+        template,
+        &[Autocomplete::CurrentPassword, Autocomplete::NewPassword],
+    )
+}
+
+pub(crate) fn totp(content: &ItemContent, template: &Template) -> Option<SensitiveText> {
+    template
+        .fields()
+        .filter(|field| field.field_type == FieldType::Totp)
+        .find_map(|field| first(content, field.id.as_str()))
+}
+
+/// The first value of the first of `tokens` the item has.
+fn by_token(
+    content: &ItemContent,
+    template: &Template,
+    tokens: &[Autocomplete],
+) -> Option<SensitiveText> {
+    tokens.iter().find_map(|token| {
+        template
+            .fields()
+            .filter(|field| field.autocomplete == Some(*token))
+            .find_map(|field| first(content, field.id.as_str()))
+    })
+}
+
 fn fillable(templates: &TemplateRegistry, id: &str) -> bool {
     templates.template(id).is_ok_and(is_fillable)
 }
 
-fn is_fillable(template: &Template) -> bool {
+pub(crate) fn is_fillable(template: &Template) -> bool {
     let matches_sites = template.fields().any(|field| field.browser_match);
     let has_password = template.fields().any(|field| {
         matches!(
@@ -96,7 +122,7 @@ fn is_fillable(template: &Template) -> bool {
     matches_sites && has_password
 }
 
-fn first(content: &ItemContent, field: &str) -> Option<SensitiveText> {
+pub(crate) fn first(content: &ItemContent, field: &str) -> Option<SensitiveText> {
     content
         .value(field)
         .and_then(FieldValue::first)

@@ -140,6 +140,10 @@ impl SyncStore for SqliteStore {
             mark(&transaction, peer, record)?;
         }
         transaction.commit().map_err(|_| SyncError::Storage)?;
+        if purged {
+            // The stored index still names what was deleted.
+            self.index.touch();
+        }
         tracing::debug!(inserted, skipped = plan.skipped, "sync batch stored");
         Ok(ApplyOutcome {
             inserted,

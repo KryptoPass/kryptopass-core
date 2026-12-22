@@ -1,18 +1,21 @@
 //! Queries behind the read half of the port.
 //!
 //! Lists load recipients and parents with one query per table and join them
-//! in memory, instead of one query per row.
+//! in memory, instead of one query per row. Names come from the index in
+//! memory: lists leave out what it lacks, and reads of one record fail with
+//! `StoreError::Locked`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kryptopass_core::vault::{
     ItemMeta, ItemRecord, ItemState, ItemVersion, KeySettings, OpaqueItem, SealedRecord,
-    SealedVersion, VersionId, VersionInfo,
+    SealedVersion, StoreError, VersionId, VersionInfo,
 };
 use kryptopass_core::{
     EntryIconAsset, Folder, FolderAppearance, FolderId, KeyFingerprint, MAX_ENTRY_ICON_BYTES,
     RecipientSet, SecretId, SecretLink,
 };
+use kryptopass_index::{FolderText, ItemText, OpenIndex};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
@@ -22,16 +25,19 @@ use crate::convert::{
 };
 use kryptopass_core::util::MAX_CIPHERTEXT_BYTES;
 
-pub(crate) fn folders(connection: &Connection) -> StoreResult<Vec<Folder>> {
-    let mut recipients = fingerprints_by(
-        connection,
-        "SELECT folder_id, fingerprint FROM folder_recipients ORDER BY folder_id, fingerprint",
-        [],
-    )?;
+/// A folder without its name, as stored.
+pub(crate) struct FolderRow {
+    pub id: FolderId,
+    pub head: VersionId,
+    pub parent: Option<FolderId>,
+    pub position: i64,
+}
+
+/// The whole tree, readable now or not, siblings in stored order.
+pub(crate) fn folder_rows(connection: &Connection) -> StoreResult<Vec<FolderRow>> {
     let mut statement = connection
         .prepare(
-            "SELECT id, parent_id, name, icon, color, sort_position FROM folders \
-             ORDER BY sort_position, name COLLATE NOCASE, id",
+            "SELECT id, head, parent_id, sort_position FROM folders ORDER BY sort_position, id",
         )
         .sql()?;
     let rows = statement
@@ -39,19 +45,50 @@ pub(crate) fn folders(connection: &Connection) -> StoreResult<Vec<Folder>> {
         .sql()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .sql()?;
-    rows.into_iter()
-        .map(|raw| {
-            let fingerprints = recipients.remove(&raw.0).unwrap_or_default();
-            build_folder(raw, fingerprints)
-        })
-        .collect()
+    rows.into_iter().map(folder_row).collect()
 }
 
-pub(crate) fn folder(connection: &Connection, id: FolderId) -> StoreResult<Option<Folder>> {
+/// Folders whose names are open. One under a folder that is not shows at the
+/// root.
+pub(crate) fn folders(connection: &Connection, index: &OpenIndex) -> StoreResult<Vec<Folder>> {
+    let mut recipients = fingerprints_by(
+        connection,
+        "SELECT folder_id, fingerprint FROM folder_recipients ORDER BY folder_id, fingerprint",
+        [],
+    )?;
+    let rows = folder_rows(connection)?;
+    let mut folders = index.read(|texts| {
+        rows.into_iter()
+            .filter_map(|row| texts.folders.get(&row.head).map(|text| (row, text)))
+            .map(|(row, text)| {
+                let fingerprints = recipients.remove(&self::text(row.id.0)).unwrap_or_default();
+                build_folder(row, text, fingerprints)
+            })
+            .collect::<StoreResult<Vec<_>>>()
+    })?;
+    let shown: HashSet<FolderId> = folders.iter().map(|folder| folder.id).collect();
+    for folder in &mut folders {
+        folder.parent_id = folder.parent_id.filter(|parent| shown.contains(parent));
+    }
+    folders.sort_by_cached_key(|folder| {
+        (
+            folder.sort_position,
+            folder.name.to_lowercase(),
+            folder.id.0,
+        )
+    });
+    Ok(folders)
+}
+
+pub(crate) fn folder(
+    connection: &Connection,
+    index: &OpenIndex,
+    id: FolderId,
+) -> StoreResult<Option<Folder>> {
     let key = text(id.0);
     let Some(raw) = connection
         .query_row(
-            "SELECT id, parent_id, name, icon, color, sort_position FROM folders WHERE id = ?1",
+            "SELECT id, head, parent_id, sort_position FROM folders WHERE id = ?1",
             [&key],
             raw_folder,
         )
@@ -60,6 +97,8 @@ pub(crate) fn folder(connection: &Connection, id: FolderId) -> StoreResult<Optio
     else {
         return Ok(None);
     };
+    let row = folder_row(raw)?;
+    let names = index.folder(row.head).ok_or(StoreError::Locked)?;
     let mut recipients = fingerprints_by(
         connection,
         "SELECT folder_id, fingerprint FROM folder_recipients WHERE folder_id = ?1 \
@@ -67,30 +106,36 @@ pub(crate) fn folder(connection: &Connection, id: FolderId) -> StoreResult<Optio
         [&key],
     )?;
     let fingerprints = recipients.remove(&key).unwrap_or_default();
-    build_folder(raw, fingerprints).map(Some)
+    build_folder(row, &names, fingerprints).map(Some)
 }
 
-type RawFolder = (String, Option<String>, String, String, String, i64);
+type RawFolder = (String, String, Option<String>, i64);
 
 fn raw_folder(row: &Row<'_>) -> rusqlite::Result<RawFolder> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-    ))
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
 }
 
-fn build_folder(raw: RawFolder, fingerprints: Vec<String>) -> StoreResult<Folder> {
-    let (id, parent, name, icon, color, sort_position) = raw;
-    Ok(Folder {
+fn folder_row((id, head, parent, position): RawFolder) -> StoreResult<FolderRow> {
+    Ok(FolderRow {
         id: folder_id(&id)?,
-        parent_id: parent.as_deref().map(folder_id).transpose()?,
-        sort_position,
-        name,
-        appearance: FolderAppearance::new(icon, color).map_err(|_| corrupt("folder appearance"))?,
+        head: version_id(&head)?,
+        parent: parent.as_deref().map(folder_id).transpose()?,
+        position,
+    })
+}
+
+fn build_folder(
+    row: FolderRow,
+    text: &FolderText,
+    fingerprints: Vec<String>,
+) -> StoreResult<Folder> {
+    Ok(Folder {
+        id: row.id,
+        parent_id: row.parent,
+        sort_position: row.position,
+        name: text.name.clone(),
+        appearance: FolderAppearance::new(text.icon.clone(), text.color.clone())
+            .map_err(|_| corrupt("folder appearance"))?,
         default_recipients: if fingerprints.is_empty() {
             None
         } else {
@@ -104,35 +149,46 @@ fn build_folder(raw: RawFolder, fingerprints: Vec<String>) -> StoreResult<Folder
 const HEAD_COLUMNS: &str = "i.id, i.head, i.revision, \
      (SELECT COUNT(*) FROM versions h WHERE h.record_id = i.id AND NOT EXISTS \
          (SELECT 1 FROM version_parents p WHERE p.parent_id = h.id)), \
-     x.folder_id, x.title, x.template, x.favorite, x.trashed, \
-     x.icon_theme, x.icon_asset_id, x.icon_favicon_host";
+     x.folder_id, x.favorite, x.trashed, x.icon_asset_id";
 
-pub(crate) fn items(connection: &Connection) -> StoreResult<Vec<ItemMeta>> {
+/// Every readable item whose name is open, by title.
+pub(crate) fn items(connection: &Connection, index: &OpenIndex) -> StoreResult<Vec<ItemMeta>> {
     let mut recipients = fingerprints_by(
         connection,
         "SELECT r.version_id, r.fingerprint FROM version_recipients r \
          JOIN items i ON i.head = r.version_id ORDER BY r.version_id, r.fingerprint",
         [],
     )?;
-    let sql = format!(
-        "SELECT {HEAD_COLUMNS} FROM items i JOIN item_index x ON x.version_id = i.head \
-         ORDER BY x.title COLLATE NOCASE, i.id"
-    );
+    let sql =
+        format!("SELECT {HEAD_COLUMNS} FROM items i JOIN item_index x ON x.version_id = i.head");
     let mut statement = connection.prepare(&sql).sql()?;
     let rows = statement
         .query_map([], raw_meta)
         .sql()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .sql()?;
-    rows.into_iter()
-        .map(|raw| {
-            let fingerprints = recipients.remove(&raw.head).unwrap_or_default();
-            meta(raw, fingerprints)
-        })
-        .collect()
+    let rows = rows
+        .into_iter()
+        .map(|raw| Ok((version_id(&raw.head)?, raw)))
+        .collect::<StoreResult<Vec<_>>>()?;
+    let mut items = index.read(|texts| {
+        rows.into_iter()
+            .filter_map(|(head, raw)| texts.items.get(&head).map(|text| (raw, text)))
+            .map(|(raw, text)| {
+                let fingerprints = recipients.remove(&raw.head).unwrap_or_default();
+                meta(raw, text, fingerprints)
+            })
+            .collect::<StoreResult<Vec<_>>>()
+    })?;
+    items.sort_by_cached_key(|item| (item.state.title.to_lowercase(), item.id.0));
+    Ok(items)
 }
 
-pub(crate) fn item_meta(connection: &Connection, id: SecretId) -> StoreResult<Option<ItemMeta>> {
+pub(crate) fn item_meta(
+    connection: &Connection,
+    index: &OpenIndex,
+    id: SecretId,
+) -> StoreResult<Option<ItemMeta>> {
     let sql = format!(
         "SELECT {HEAD_COLUMNS} FROM items i JOIN item_index x ON x.version_id = i.head \
          WHERE i.id = ?1"
@@ -144,12 +200,19 @@ pub(crate) fn item_meta(connection: &Connection, id: SecretId) -> StoreResult<Op
     else {
         return Ok(None);
     };
+    let names = index
+        .item(version_id(&raw.head)?)
+        .ok_or(StoreError::Locked)?;
     let fingerprints = version_fingerprints(connection, &raw.head)?;
-    meta(raw, fingerprints).map(Some)
+    meta(raw, &names, fingerprints).map(Some)
 }
 
-pub(crate) fn item(connection: &Connection, id: SecretId) -> StoreResult<Option<ItemRecord>> {
-    let Some(meta) = item_meta(connection, id)? else {
+pub(crate) fn item(
+    connection: &Connection,
+    index: &OpenIndex,
+    id: SecretId,
+) -> StoreResult<Option<ItemRecord>> {
+    let Some(meta) = item_meta(connection, index, id)? else {
         return Ok(None);
     };
     let ciphertext = payload(connection, meta.head)?;
@@ -166,11 +229,9 @@ struct RawMeta {
 
 struct RawState {
     folder: Option<String>,
-    title: String,
-    template: String,
     favorite: i64,
     trashed: i64,
-    icon: convert::IconColumns,
+    image: Option<String>,
 }
 
 fn raw_meta(row: &Row<'_>) -> rusqlite::Result<RawMeta> {
@@ -187,23 +248,21 @@ fn raw_meta(row: &Row<'_>) -> rusqlite::Result<RawMeta> {
     })
 }
 
-/// Eight state columns starting at `at`: folder, title, template, favorite,
-/// trashed and the three icon columns. `None` when the version is not indexed.
+/// Four state columns starting at `at`: folder, favorite, trashed and icon
+/// image. `None` when the version is not indexed.
 fn raw_state(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<RawState>> {
-    let Some(title) = row.get::<_, Option<String>>(at + 1)? else {
+    let Some(favorite) = row.get::<_, Option<i64>>(at + 1)? else {
         return Ok(None);
     };
     Ok(Some(RawState {
         folder: row.get(at)?,
-        title,
-        template: row.get(at + 2)?,
-        favorite: row.get(at + 3)?,
-        trashed: row.get(at + 4)?,
-        icon: (row.get(at + 5)?, row.get(at + 6)?, row.get(at + 7)?),
+        favorite,
+        trashed: row.get(at + 2)?,
+        image: row.get(at + 3)?,
     }))
 }
 
-fn meta(raw: RawMeta, fingerprints: Vec<String>) -> StoreResult<ItemMeta> {
+fn meta(raw: RawMeta, text: &ItemText, fingerprints: Vec<String>) -> StoreResult<ItemMeta> {
     if raw.heads < 1 {
         return Err(corrupt("item heads"));
     }
@@ -212,17 +271,17 @@ fn meta(raw: RawMeta, fingerprints: Vec<String>) -> StoreResult<ItemMeta> {
         head: version_id(&raw.head)?,
         revision: revision(raw.revision)?,
         conflicted: raw.heads > 1,
-        state: state(raw.state, convert::recipients(fingerprints)?)?,
+        state: state(raw.state, text, convert::recipients(fingerprints)?)?,
     })
 }
 
-fn state(raw: RawState, recipients: RecipientSet) -> StoreResult<ItemState> {
+fn state(raw: RawState, text: &ItemText, recipients: RecipientSet) -> StoreResult<ItemState> {
     Ok(ItemState {
         folder: raw.folder.as_deref().map(folder_id).transpose()?,
-        title: raw.title,
-        template: convert::template(&raw.template)?,
+        title: text.title.clone(),
+        template: convert::template(&text.template)?,
         recipients,
-        icon: convert::icon(raw.icon)?,
+        icon: convert::icon(raw.image.as_deref(), text.icon.as_ref())?,
         favorite: flag(raw.favorite)?,
         trashed: flag(raw.trashed)?,
     })
@@ -323,6 +382,7 @@ pub(crate) enum Versions {
 /// Versions of an item, readable here or not, newest first by storage order.
 pub(crate) fn versions(
     connection: &Connection,
+    index: &OpenIndex,
     id: SecretId,
     which: Versions,
 ) -> StoreResult<Vec<VersionInfo>> {
@@ -336,9 +396,8 @@ pub(crate) fn versions(
         Versions::One(version) => ("AND v.id = ?2", Some(text(version.0))),
     };
     let sql = format!(
-        "SELECT v.id, v.author, v.clock_millis, v.clock_counter, x.folder_id, x.title, \
-                x.template, x.favorite, x.trashed, x.icon_theme, x.icon_asset_id, \
-                x.icon_favicon_host \
+        "SELECT v.id, v.author, v.clock_millis, v.clock_counter, x.folder_id, x.favorite, \
+                x.trashed, x.icon_asset_id \
          FROM versions v LEFT JOIN item_index x ON x.version_id = v.id \
          WHERE v.record_id = ?1 AND v.record_kind = 1 {filter} ORDER BY v.rowid DESC"
     );
@@ -378,7 +437,10 @@ pub(crate) fn versions(
                 id: id_value,
                 item: id,
                 parents: parents.remove(&id_value).unwrap_or_default(),
-                state: raw.map(|raw| state(raw, recipients.clone())).transpose()?,
+                state: raw
+                    .zip(index.item(id_value))
+                    .map(|(raw, text)| state(raw, &text, recipients.clone()))
+                    .transpose()?,
                 recipients,
                 author: convert::author(&author)?,
                 clock: convert::clock(millis, counter)?,
@@ -389,10 +451,11 @@ pub(crate) fn versions(
 
 pub(crate) fn version(
     connection: &Connection,
+    index: &OpenIndex,
     id: SecretId,
     version: VersionId,
 ) -> StoreResult<Option<ItemVersion>> {
-    let Some(info) = versions(connection, id, Versions::One(version))?.pop() else {
+    let Some(info) = versions(connection, index, id, Versions::One(version))?.pop() else {
         return Ok(None);
     };
     let ciphertext = payload(connection, version)?;
@@ -442,14 +505,18 @@ pub(crate) fn version_fingerprints(
     .unwrap_or_default())
 }
 
-/// Item and folder versions without an index row, with their encrypted state.
-pub(crate) fn unindexed(connection: &Connection) -> StoreResult<Vec<SealedVersion>> {
+/// Item and folder versions without an index row or whose names are not open,
+/// with their encrypted state.
+pub(crate) fn unindexed(
+    connection: &Connection,
+    index: &OpenIndex,
+) -> StoreResult<Vec<SealedVersion>> {
     let mut statement = connection
         .prepare(
-            "SELECT v.id, v.record_kind, v.record_id, v.state FROM versions v \
-             WHERE NOT EXISTS (SELECT 1 FROM item_index x WHERE x.version_id = v.id) \
-               AND NOT EXISTS (SELECT 1 FROM folder_index f WHERE f.version_id = v.id) \
-             ORDER BY v.rowid",
+            "SELECT v.id, v.record_kind, v.record_id, \
+                 EXISTS (SELECT 1 FROM item_index x WHERE x.version_id = v.id) \
+                 OR EXISTS (SELECT 1 FROM folder_index f WHERE f.version_id = v.id) \
+             FROM versions v ORDER BY v.rowid",
         )
         .sql()?;
     let rows = statement
@@ -458,16 +525,37 @@ pub(crate) fn unindexed(connection: &Connection) -> StoreResult<Vec<SealedVersio
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, bool>(3)?,
             ))
         })
         .sql()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .sql()?;
-    rows.into_iter()
-        .map(|(version, kind, record, state)| {
+    let rows = rows
+        .into_iter()
+        .map(|(version, kind, record, indexed)| {
+            Ok((version_id(&version)?, version, kind, record, indexed))
+        })
+        .collect::<StoreResult<Vec<_>>>()?;
+    let missing: Vec<_> = index.read(|texts| {
+        rows.into_iter()
+            .filter(|(id, _, _, _, indexed)| {
+                !indexed || !(texts.items.contains_key(id) || texts.folders.contains_key(id))
+            })
+            .collect()
+    });
+    missing
+        .into_iter()
+        .map(|(id, version, kind, record, _)| {
+            let state = connection
+                .query_row(
+                    "SELECT state FROM versions WHERE id = ?1",
+                    [&version],
+                    |row| row.get(0),
+                )
+                .sql()?;
             Ok(SealedVersion {
-                id: version_id(&version)?,
+                id,
                 record: match kind {
                     1 => SealedRecord::Item(item_id(&record)?),
                     2 => SealedRecord::Folder(folder_id(&record)?),
@@ -567,4 +655,62 @@ pub(crate) fn key_settings(connection: &Connection) -> StoreResult<Vec<KeySettin
             })
         })
         .collect()
+}
+
+/// Every recipient of a head shown, whether its name is open or not.
+pub(crate) fn recipient_keys(connection: &Connection) -> StoreResult<Vec<KeyFingerprint>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT DISTINCT r.fingerprint FROM version_recipients r \
+             JOIN items i ON i.head = r.version_id ORDER BY r.fingerprint",
+        )
+        .sql()?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .sql()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .sql()?;
+    rows.iter()
+        .map(|raw| KeyFingerprint::parse(raw).map_err(|_| corrupt("recipient fingerprint")))
+        .collect()
+}
+
+pub(crate) fn is_empty(connection: &Connection) -> StoreResult<bool> {
+    connection
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM versions) AND NOT EXISTS(SELECT 1 FROM deletions)",
+            [],
+            |row| row.get(0),
+        )
+        .sql()
+}
+
+pub(crate) fn sealed_index(
+    connection: &Connection,
+    key: &KeyFingerprint,
+) -> StoreResult<Option<Vec<u8>>> {
+    connection
+        .query_row(
+            "SELECT message FROM sealed_index WHERE fingerprint = ?1",
+            [key.as_str()],
+            |row| row.get(0),
+        )
+        .optional()
+        .sql()
+}
+
+/// Versions encrypted to `key`, the ones its index names.
+pub(crate) fn versions_for(
+    connection: &Connection,
+    key: &KeyFingerprint,
+) -> StoreResult<Vec<VersionId>> {
+    let mut statement = connection
+        .prepare("SELECT version_id FROM version_recipients WHERE fingerprint = ?1")
+        .sql()?;
+    let rows = statement
+        .query_map([key.as_str()], |row| row.get::<_, String>(0))
+        .sql()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .sql()?;
+    rows.iter().map(|raw| version_id(raw)).collect()
 }

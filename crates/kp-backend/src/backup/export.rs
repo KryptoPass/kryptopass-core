@@ -56,6 +56,7 @@ fn snapshot_bytes(database: &Path) -> Result<Zeroizing<Vec<u8>>> {
     let stage = create_private_staging_directory(parent)?;
     let copy = stage.join("backup.sqlite");
     let result = (|| -> Result<Zeroizing<Vec<u8>>> {
+        kryptopass_app::upgrade_vault(database, &kryptopass_openpgp::Keyring::system())?;
         kryptopass_store::SqliteStore::open_existing(database, crate::vault_access::identity()?)?
             .export_copy(&copy)?;
         let bytes = Zeroizing::new(std::fs::read(&copy).context("could not read the vault copy")?);

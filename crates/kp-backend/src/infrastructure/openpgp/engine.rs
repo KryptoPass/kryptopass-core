@@ -8,6 +8,7 @@ use kryptopass_secure_memory::SensitiveBytes;
 use super::bounded::{decrypt_bounded_in_context, encrypt_bounded_in_context};
 use super::wrapper::EngineWrapper;
 use crate::infrastructure::MAX_CIPHERTEXT_BYTES;
+use kryptopass_core::util::MAX_INDEX_BYTES;
 
 /// GPGME adapter that creates an isolated context for each operation.
 #[derive(Debug, Default, Clone, Copy)]
@@ -48,7 +49,8 @@ impl GnuPgOpenPgp {
         )
     }
 
-    /// Decrypts a challenge that proves access to `recipients`, tagging the
+    /// Decrypts what proves access to `recipients` (their index, or a
+    /// challenge), tagging the
     /// `gpg` process with a one-shot nonce so the pinentry can tell the person
     /// that KryptoPass itself asked. A failure to set the nonce only means the
     /// local dialog shows the process name instead.
@@ -69,8 +71,8 @@ impl GnuPgOpenPgp {
         decrypt_bounded_in_context(
             &mut context,
             ciphertext,
-            MAX_CIPHERTEXT_BYTES,
-            MAX_CONTENT_BYTES,
+            MAX_INDEX_BYTES,
+            MAX_INDEX_BYTES,
             None,
         )
     }

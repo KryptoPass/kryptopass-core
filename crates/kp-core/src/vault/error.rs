@@ -130,6 +130,7 @@ impl From<StoreError> for VaultError {
             StoreError::Stale => Self::StaleRevision,
             StoreError::ItemNotFound => Self::ItemNotFound,
             StoreError::FolderNotFound => Self::FolderNotFound,
+            StoreError::Locked => Self::Cipher(CipherError::KeyUnavailable),
             other => Self::Store(other),
         }
     }

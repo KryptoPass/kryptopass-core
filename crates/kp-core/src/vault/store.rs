@@ -14,8 +14,10 @@ use thiserror::Error;
 use super::record::{ItemMeta, ItemRecord, ItemVersion, VersionId, VersionInfo};
 use super::settings::KeySettings;
 use super::state::{OpenedFolder, OpenedState};
+use super::summary::Summary;
 use crate::EntryIconAsset;
-use crate::domain::{Folder, FolderId, RecipientSet, SecretId, SecretLink};
+use crate::SensitiveBytes;
+use crate::domain::{Folder, FolderId, KeyFingerprint, RecipientSet, SecretId, SecretLink};
 use uuid::Uuid;
 
 /// Why the store refused or failed a read or a change.
@@ -31,6 +33,9 @@ pub enum StoreError {
     /// The change would break an invariant, such as a folder cycle or an id collision.
     #[error("change rejected by the store: {0}")]
     Rejected(&'static str),
+    /// Its names are in the encrypted index of a key that is locked.
+    #[error("the names of this record are locked")]
+    Locked,
     /// This store does not implement the change.
     #[error("change not supported by the store")]
     Unsupported,
@@ -169,6 +174,13 @@ pub enum Change {
     Index(Vec<IndexedVersion>),
     /// Indexes folder versions this device opened, as `Index` does for items.
     IndexFolders(Vec<IndexedFolder>),
+    /// Replaces the stored index of a key with `message`, which includes the
+    /// index up to `change`.
+    SaveIndex {
+        key: KeyFingerprint,
+        message: Vec<u8>,
+        change: u64,
+    },
     /// Replaces one key's settings. Settings equal to the defaults are not
     /// kept, so forgetting a key leaves nothing behind.
     SetKeySettings(KeySettings),
@@ -221,7 +233,19 @@ pub struct OpaqueItem {
     pub recipients: RecipientSet,
 }
 
+/// The index of one key, ready to encrypt.
+pub struct IndexDraft {
+    pub plaintext: SensitiveBytes,
+    /// The last change it includes, for [`Change::SaveIndex`].
+    pub change: u64,
+}
+
 /// Storage the vault runs on.
+///
+/// Names, templates and icons are not stored in clear: they come from the
+/// index, kept encrypted to each key of this device and open in memory while
+/// the vault is. Lists leave out what the index lacks; reads of one record
+/// fail with [`StoreError::Locked`].
 pub trait Store {
     /// All folders, siblings in display order.
     fn folders(&self) -> Result<Vec<Folder>, StoreError>;
@@ -271,8 +295,39 @@ pub trait Store {
     /// Settings of every key that has any besides the defaults.
     fn key_settings(&self) -> Result<Vec<KeySettings>, StoreError>;
 
-    /// Item and folder versions stored but not indexed, such as ones
-    /// received through Sync; the vault opens those it can and indexes them.
+    /// Every key the current version of a readable item is encrypted to,
+    /// known with the index closed.
+    fn recipient_keys(&self) -> Result<Vec<KeyFingerprint>, StoreError>;
+
+    /// Whether nothing was ever stored, known with the index closed.
+    fn is_empty(&self) -> Result<bool, StoreError>;
+
+    /// Whether the index accepts names; not while the vault is locked.
+    fn is_index_open(&self) -> bool;
+
+    /// The stored index of a key, encrypted.
+    fn stored_index(&self, key: &KeyFingerprint) -> Result<Option<Vec<u8>>, StoreError>;
+
+    /// Whether the index of a key was loaded or started since it opened.
+    fn is_index_loaded(&self, key: &KeyFingerprint) -> bool;
+
+    /// Adds the names in a key's decrypted index.
+    fn load_index(&self, key: &KeyFingerprint, plaintext: &[u8]) -> Result<(), StoreError>;
+
+    /// Starts a key's index anew, when it has none or it is unreadable.
+    fn start_index(&self, key: &KeyFingerprint);
+
+    /// The index of a key when it has changes to save.
+    fn index_draft(&self, key: &KeyFingerprint) -> Result<Option<IndexDraft>, StoreError>;
+
+    /// What the index shows of a version's content, once it was opened.
+    fn summary(&self, version: VersionId) -> Option<Summary>;
+
+    fn put_summary(&self, version: VersionId, summary: Summary);
+
+    /// Item and folder versions not indexed or whose names are not loaded,
+    /// such as ones received through Sync; the vault opens those it can and
+    /// indexes them.
     fn unindexed(&self) -> Result<Vec<SealedVersion>, StoreError>;
 
     /// Items with no current version this device can open.

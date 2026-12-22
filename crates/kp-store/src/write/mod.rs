@@ -15,6 +15,7 @@ pub(crate) use items::{belongs, insert_deletion, insert_signed, purge_record, re
 use kryptopass_core::vault::{Change, StoreError};
 use kryptopass_core::{EntryIcon, EntryIconAsset, FolderId, SecretId};
 use kryptopass_identity::DeviceIdentity;
+use kryptopass_index::OpenIndex;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::convert::{SqlResult, StoreResult, text};
@@ -23,43 +24,72 @@ use kryptopass_core::util::MAX_CIPHERTEXT_BYTES;
 pub(crate) fn commit(
     connection: &mut Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     change: Change,
 ) -> StoreResult<()> {
     let kind = change_kind(&change);
+    let deletes = matches!(
+        change,
+        Change::RemoveItem { .. } | Change::RemoveFolder { .. }
+    );
+    let mut saved = None;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .sql()?;
     match change {
-        Change::PutItem(put) => items::put(&transaction, identity, *put)?,
+        Change::PutItem(put) => items::put(&transaction, identity, index, *put)?,
         Change::RemoveItem { id, base } => items::remove(&transaction, identity, id, base)?,
         Change::AddFolder { folder, sealed } => {
-            folders::add(&transaction, identity, &folder, sealed)?;
+            folders::add(&transaction, identity, index, &folder, sealed)?;
         }
         Change::UpdateFolder { folder, sealed } => {
-            folders::update(&transaction, identity, &folder, sealed)?;
+            folders::update(&transaction, identity, index, &folder, sealed)?;
         }
         Change::MoveFolder {
             id,
             destination,
             before,
             sealed,
-        } => folders::move_to(&transaction, identity, id, destination, before, sealed)?,
+        } => folders::move_to(
+            &transaction,
+            identity,
+            index,
+            id,
+            destination,
+            before,
+            sealed,
+        )?,
         Change::RemoveFolder { id, contents } => {
-            folders::remove(&transaction, identity, id, contents)?;
+            folders::remove(&transaction, identity, index, id, contents)?;
         }
         Change::Append {
             folders,
             items,
             links,
-        } => folders::append(&transaction, identity, folders, items, &links)?,
-        Change::Index(versions) => items::index(&transaction, versions)?,
-        Change::IndexFolders(versions) => folders::index(&transaction, versions)?,
+        } => folders::append(&transaction, identity, index, folders, items, &links)?,
+        Change::Index(versions) => items::index(&transaction, index, versions)?,
+        Change::IndexFolders(versions) => folders::index(&transaction, index, versions)?,
         Change::SetDefaultRecipients(recipients) => {
             settings::set_default_recipients(&transaction, recipients.as_ref())?;
         }
         Change::SetKeySettings(key) => settings::set_key_settings(&transaction, &key)?,
+        Change::SaveIndex {
+            key,
+            message,
+            change,
+        } => {
+            settings::set_sealed_index(&transaction, &key, &message)?;
+            saved = Some((key, change));
+        }
     }
     transaction.commit().sql()?;
+    if let Some((key, change)) = saved {
+        index.saved(&key, change);
+    }
+    if deletes {
+        // The stored index still names what was deleted.
+        index.touch();
+    }
     tracing::debug!(change = kind, "store change committed");
     Ok(())
 }
@@ -77,6 +107,7 @@ fn change_kind(change: &Change) -> &'static str {
         Change::IndexFolders(_) => "index_folders",
         Change::SetDefaultRecipients(_) => "set_default_recipients",
         Change::SetKeySettings(_) => "set_key_settings",
+        Change::SaveIndex { .. } => "save_index",
     }
 }
 

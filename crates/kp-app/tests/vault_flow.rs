@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kryptopass_app::{VaultSession, candidates, catalog_records, credentials, qr_payload};
+use kryptopass_app::{
+    VaultSession, candidates, catalog_records, credentials, qr_payload, summary_of,
+};
 use kryptopass_core::vault::{
     FolderContents, FolderEdit, IconChoice, ItemEdit, NewFolder, NewItem, Recipients,
     TemplateRegistry, VaultError,
@@ -21,7 +23,7 @@ use kryptopass_core::{
 };
 use kryptopass_identity::{DeviceId, DeviceIdentity};
 use kryptopass_openpgp::Fingerprint;
-use kryptopass_store::SqliteStore;
+use kryptopass_store::{OpenIndex, SqliteStore};
 use kryptopass_sync::{Batch, SyncStore};
 use support::GnupgHome;
 use tempfile::TempDir;
@@ -579,4 +581,440 @@ fn locking_forgets_the_passphrase_of_keys_set_to_forget() {
     session.lock().unwrap();
     let session = device.session();
     assert!(session.vault().settings_of(&key).unwrap().forget_on_lock);
+}
+
+fn titles(session: &VaultSession) -> Vec<String> {
+    session
+        .vault()
+        .list_items()
+        .unwrap()
+        .into_iter()
+        .map(|meta| meta.state.title)
+        .collect()
+}
+
+/// Every byte of the vault on disk, its journal included.
+fn stored_bytes(device: &Device) -> Vec<u8> {
+    std::fs::read_dir(device.files.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("vault.sqlite"))
+        .flat_map(|path| std::fs::read(path).unwrap())
+        .collect()
+}
+
+fn holds(bytes: &[u8], text: &str) -> bool {
+    bytes
+        .windows(text.len())
+        .any(|window| window == text.as_bytes())
+}
+
+fn sql(device: &Device) -> rusqlite::Connection {
+    rusqlite::Connection::open(device.path()).unwrap()
+}
+
+#[test]
+fn the_index_reopens_the_list_without_opening_any_version() {
+    let device = Device::new();
+    let mut session = device.session();
+    let id = device.create(
+        &mut session,
+        "Correo",
+        &[
+            ("username", "ada"),
+            ("password", "uno"),
+            ("urls", "https://mail.example.org/in?token=secreto"),
+        ],
+    );
+    session
+        .vault_mut()
+        .create_folder(NewFolder {
+            name: "Trabajo".into(),
+            parent: None,
+            appearance: FolderAppearance::default(),
+            default_recipients: None,
+        })
+        .unwrap();
+    session.vault_mut().reindex().unwrap();
+    let meta = session.vault().item_meta(id).unwrap();
+    summary_of(session.vault(), &meta).unwrap();
+    session.lock().unwrap();
+
+    let mut session = device.session();
+    assert!(titles(&session).is_empty(), "nothing is listed before");
+    assert_eq!(session.vault_mut().reindex().unwrap(), 0);
+    assert_eq!(titles(&session), ["Correo"]);
+    assert_eq!(session.vault().list_folders().unwrap()[0].name, "Trabajo");
+    let summary = session.vault().summary(meta.head).unwrap();
+    assert_eq!(summary.user.as_deref(), Some("ada"));
+    assert_eq!(summary.domains, ["mail.example.org"]);
+    assert!(summary.password && !summary.totp);
+}
+
+#[test]
+fn names_are_never_in_clear_on_disk() {
+    let device = Device::new();
+    let mut session = device.session();
+    let id = device.create(
+        &mut session,
+        "TituloSecreto",
+        &[
+            ("username", "usuariosecreto"),
+            ("password", "ClaveSecreta"),
+            ("urls", "https://dominio-secreto.example"),
+        ],
+    );
+    session
+        .vault_mut()
+        .create_folder(NewFolder {
+            name: "CarpetaSecreta".into(),
+            parent: None,
+            appearance: FolderAppearance::default(),
+            default_recipients: None,
+        })
+        .unwrap();
+    session.vault_mut().reindex().unwrap();
+    let meta = session.vault().item_meta(id).unwrap();
+    summary_of(session.vault(), &meta).unwrap();
+    session.vault_mut().save_index().unwrap();
+    let bytes = stored_bytes(&device);
+    for text in [
+        "TituloSecreto",
+        "usuariosecreto",
+        "ClaveSecreta",
+        "dominio-secreto",
+        "CarpetaSecreta",
+    ] {
+        assert!(!holds(&bytes, text), "{text} is on disk");
+    }
+
+    // The index names what the list shows, never the password.
+    let index = device
+        .home
+        .keyring()
+        .decrypt(
+            &session
+                .vault()
+                .stored_index(&KeyFingerprint::parse(device.key.as_ref()).unwrap())
+                .unwrap()
+                .unwrap(),
+            kryptopass_openpgp::Unlock::Ask,
+            1024 * 1024,
+        )
+        .unwrap();
+    assert!(holds(index.as_slice(), "TituloSecreto"));
+    assert!(!holds(index.as_slice(), "ClaveSecreta"));
+}
+
+#[test]
+fn a_damaged_or_foreign_index_is_rebuilt() {
+    let device = Device::new();
+    let mut session = device.session();
+    device.create(&mut session, "Correo", &[("password", "uno")]);
+    session.lock().unwrap();
+    let key = KeyFingerprint::parse(device.key.as_ref()).unwrap();
+    let forged = device
+        .home
+        .keyring()
+        .encrypt(
+            b"{\"format\":99}",
+            std::slice::from_ref(&device.key),
+            1024 * 1024,
+        )
+        .unwrap();
+    for message in [b"not OpenPGP".to_vec(), forged] {
+        sql(&device)
+            .execute(
+                "UPDATE sealed_index SET message = ?1 WHERE fingerprint = ?2",
+                rusqlite::params![message, key.as_str()],
+            )
+            .unwrap();
+        let mut session = device.session();
+        assert_eq!(session.vault_mut().reindex().unwrap(), 1);
+        assert_eq!(titles(&session), ["Correo"]);
+        session.lock().unwrap();
+        let mut session = device.session();
+        assert_eq!(session.vault_mut().reindex().unwrap(), 0, "it was saved");
+    }
+}
+
+#[test]
+fn an_index_that_is_behind_only_opens_what_it_lacks() {
+    let first = Device::new();
+    let second = second_device(&first);
+    let mut session = first.session();
+    first.create(&mut session, "Uno", &[("password", "uno")]);
+    let mut other = second.session();
+    exchange(&first, &second);
+    assert_eq!(other.vault_mut().reindex().unwrap(), 1);
+    other.lock().unwrap();
+
+    // Received while locked.
+    first.create(&mut session, "Dos", &[("password", "dos")]);
+    exchange(&first, &second);
+    let mut other = second.session();
+    let revision = |session: &VaultSession, title: &str| {
+        session
+            .vault()
+            .list_items()
+            .unwrap()
+            .into_iter()
+            .find(|meta| meta.state.title == title)
+            .unwrap()
+            .revision
+    };
+    assert_eq!(other.vault_mut().reindex().unwrap(), 1);
+    assert_eq!(titles(&other), ["Dos", "Uno"]);
+    let before = revision(&other, "Uno");
+
+    // Losing the index costs time, not changes: no item becomes stale.
+    sql(&second)
+        .execute("DELETE FROM sealed_index", [])
+        .unwrap();
+    let mut other = second.session();
+    assert_eq!(other.vault_mut().reindex().unwrap(), 2);
+    assert_eq!(revision(&other, "Uno"), before);
+}
+
+#[test]
+fn a_closed_index_takes_no_names_and_opens_nothing() {
+    let first = Device::new();
+    let second = second_device(&first);
+    let mut session = first.session();
+    first.create(&mut session, "Correo", &[("password", "uno")]);
+    let index = Arc::new(OpenIndex::closed());
+    let mut other = VaultSession::open_shared(
+        second.path(),
+        second.home.keyring(),
+        Arc::clone(&second.templates),
+        Arc::clone(&second.identity),
+        Arc::clone(&index),
+    )
+    .unwrap();
+    exchange(&first, &second);
+    assert_eq!(other.vault_mut().reindex().unwrap(), 0);
+    assert!(titles(&other).is_empty());
+    index.open();
+    assert_eq!(other.vault_mut().reindex().unwrap(), 1);
+    // Another connection to the vault sees them at once.
+    let shared = other.background().unwrap();
+    assert_eq!(shared.list_items().unwrap().len(), 1);
+    index.close();
+    assert!(shared.list_items().unwrap().is_empty());
+    assert!(!shared.is_empty().unwrap());
+}
+
+#[test]
+fn the_index_of_a_key_never_names_items_of_another() {
+    let device = Device::new();
+    let work = device.home.create("Ada (work) <ada@work.example>");
+    let work = KeyFingerprint::parse(work.as_ref()).unwrap();
+    let personal = KeyFingerprint::parse(device.key.as_ref()).unwrap();
+    let mut session = device.session();
+    device.create(&mut session, "Personal", &[("password", "uno")]);
+    for (title, keys) in [
+        ("Trabajo", vec![work.clone()]),
+        ("Compartido", vec![work.clone(), personal.clone()]),
+    ] {
+        session
+            .vault_mut()
+            .create_item(NewItem {
+                folder: None,
+                title: title.into(),
+                content: device.content("login", &[("password", "dos")]),
+                recipients: Recipients::Explicit(RecipientSet::new(keys).unwrap()),
+                icon: IconChoice::Automatic,
+                link: None,
+            })
+            .unwrap();
+    }
+    session.vault_mut().reindex().unwrap();
+    let read = |key: &KeyFingerprint| {
+        let message = session.vault().stored_index(key).unwrap().unwrap();
+        device
+            .home
+            .keyring()
+            .decrypt(&message, kryptopass_openpgp::Unlock::Ask, 1024 * 1024)
+            .unwrap()
+    };
+    let (own, other) = (read(&personal), read(&work));
+    assert!(holds(own.as_slice(), "Personal") && holds(own.as_slice(), "Compartido"));
+    assert!(!holds(own.as_slice(), "Trabajo"));
+    assert!(holds(other.as_slice(), "Trabajo") && holds(other.as_slice(), "Compartido"));
+    assert!(!holds(other.as_slice(), "Personal"));
+}
+
+#[test]
+fn a_locked_key_only_hides_what_is_its_own() {
+    let device = Device::new();
+    // Another passphrase: gpg-agent tries the last one it used on every key.
+    let pinentry = device.home.path().join("pinentry.sh");
+    let script = std::fs::read_to_string(&pinentry).unwrap();
+    std::fs::write(
+        &pinentry,
+        script.replace(support::PASSPHRASE, "another long passphrase"),
+    )
+    .unwrap();
+    let work_key = device.home.create("Ada (work) <ada@work.example>");
+    let work = KeyFingerprint::parse(work_key.as_ref()).unwrap();
+    let mut session = device.session();
+    for (title, keys) in [
+        ("Trabajo", RecipientSet::new(vec![work.clone()]).unwrap()),
+        ("Personal", device.recipients()),
+    ] {
+        session
+            .vault_mut()
+            .create_item(NewItem {
+                folder: None,
+                title: title.into(),
+                content: device.content("login", &[("password", "uno")]),
+                recipients: Recipients::Explicit(keys),
+                icon: IconChoice::Automatic,
+                link: None,
+            })
+            .unwrap();
+    }
+    session.vault_mut().reindex().unwrap();
+    // One more for the open key that its stored index lacks, after the locked one's.
+    session.vault_mut().save_index().unwrap();
+    let stored = session.vault().stored_index(&work).unwrap();
+    drop(session);
+    let mut late = device.session();
+    device.create(&mut late, "Tarde", &[("password", "dos")]);
+    drop(late);
+
+    let personal = device.home.keyring();
+    let session = device.session();
+    std::fs::write(&pinentry, script).unwrap();
+    // The open key's passphrase is cached; the other's is not.
+    let own = KeyFingerprint::parse(device.key.as_ref()).unwrap();
+    let message = session.vault().stored_index(&own).unwrap().unwrap();
+    personal
+        .decrypt(&message, kryptopass_openpgp::Unlock::Ask, 1024 * 1024)
+        .unwrap();
+    personal.forget_passphrase(&work_key).unwrap();
+    let mut background = session.background().unwrap();
+    let report = background.reindex_report().unwrap();
+    assert_eq!(report.indexed, 1);
+    assert_eq!(report.waiting_for, Some(work.clone()));
+    let listed: Vec<_> = background
+        .list_items()
+        .unwrap()
+        .into_iter()
+        .map(|meta| meta.state.title)
+        .collect();
+    assert_eq!(listed, ["Personal", "Tarde"]);
+    // What could not be read was not replaced.
+    assert_eq!(background.stored_index(&work).unwrap(), stored);
+}
+
+#[test]
+fn a_deleted_item_leaves_the_stored_index() {
+    let device = Device::new();
+    let mut session = device.session();
+    let id = device.create(&mut session, "Correo", &[("password", "uno")]);
+    session.vault_mut().reindex().unwrap();
+    session.vault_mut().remove_item(id, 0).unwrap();
+    session.vault_mut().save_index().unwrap();
+    let message = session
+        .vault()
+        .stored_index(&KeyFingerprint::parse(device.key.as_ref()).unwrap())
+        .unwrap()
+        .unwrap();
+    let index = device
+        .home
+        .keyring()
+        .decrypt(&message, kryptopass_openpgp::Unlock::Ask, 1024 * 1024)
+        .unwrap();
+    assert!(!holds(index.as_slice(), "Correo"));
+}
+
+#[test]
+fn a_version_2_vault_keeps_everything_and_loses_its_clear_names() {
+    let device = Device::new();
+    let mut session = device.session();
+    let folder = session
+        .vault_mut()
+        .create_folder(NewFolder {
+            name: "CarpetaSecreta".into(),
+            parent: None,
+            appearance: FolderAppearance::default(),
+            default_recipients: None,
+        })
+        .unwrap();
+    let id = device.create(&mut session, "TituloSecreto", &[("password", "uno")]);
+    session
+        .vault_mut()
+        .update_item(ItemEdit::new(id, 0).folder(Some(folder.id)).favorite(true))
+        .unwrap();
+    let versions = device.store().index().unwrap().versions;
+    drop(session);
+    downgrade(&device);
+    assert!(holds(&stored_bytes(&device), "TituloSecreto"));
+
+    let mut session = device.session();
+    assert_eq!(
+        session.vault_mut().reindex().unwrap(),
+        0,
+        "the names came from the old columns"
+    );
+    let meta = session.vault().item_meta(id).unwrap();
+    assert_eq!(meta.state.title, "TituloSecreto");
+    assert_eq!(meta.state.folder, Some(folder.id));
+    assert!(meta.state.favorite);
+    assert_eq!(meta.revision, 1);
+    assert_eq!(
+        session.vault().list_folders().unwrap()[0].name,
+        "CarpetaSecreta"
+    );
+    assert_eq!(device.store().index().unwrap().versions, versions);
+    let bytes = stored_bytes(&device);
+    assert!(!holds(&bytes, "TituloSecreto") && !holds(&bytes, "CarpetaSecreta"));
+
+    // Its references still work after the tables were rebuilt.
+    session
+        .vault_mut()
+        .remove_folder(folder.id, FolderContents::Delete)
+        .unwrap();
+    assert!(titles(&session).is_empty());
+}
+
+/// Rewrites the vault as version 2 kept it, with names in clear.
+fn downgrade(device: &Device) {
+    let current = device.path();
+    let old = device.files.path().join("old.sqlite");
+    let connection = rusqlite::Connection::open(&old).unwrap();
+    connection
+        .execute_batch(include_str!("fixtures/store-v2.sql"))
+        .unwrap();
+    connection
+        .execute("ATTACH ?1 AS new", [current.to_str().unwrap()])
+        .unwrap();
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO versions SELECT * FROM new.versions;
+             INSERT INTO version_parents SELECT * FROM new.version_parents;
+             INSERT INTO version_recipients SELECT * FROM new.version_recipients;
+             INSERT INTO blobs SELECT * FROM new.blobs;
+             INSERT INTO items SELECT * FROM new.items;
+             INSERT INTO item_index SELECT version_id, wanted_folder, folder_id,
+                 'TituloSecreto', 'login', favorite, trashed, NULL, NULL, NULL
+                 FROM new.item_index;
+             INSERT INTO folder_index SELECT version_id, 'CarpetaSecreta', parent,
+                 'folder', 'transparent' FROM new.folder_index;
+             INSERT INTO folders SELECT id, head, parent_id, 'CarpetaSecreta', 'folder',
+                 'transparent', sort_position FROM new.folders;
+             PRAGMA application_id = 1263555377;
+             PRAGMA user_version = 2;
+             DETACH new;",
+        )
+        .unwrap();
+    drop(connection);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", current.display()));
+    }
+    std::fs::rename(&old, &current).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o600)).unwrap();
 }

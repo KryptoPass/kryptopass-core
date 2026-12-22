@@ -1,7 +1,8 @@
-//! Vault settings: default recipients and per-key settings.
+//! Vault settings: default recipients, and what is kept per key: its settings
+//! and its encrypted index.
 
-use kryptopass_core::RecipientSet;
 use kryptopass_core::vault::KeySettings;
+use kryptopass_core::{KeyFingerprint, RecipientSet};
 use rusqlite::{Connection, params};
 
 use crate::convert::{SqlResult, StoreResult};
@@ -41,5 +42,20 @@ pub(super) fn set_key_settings(connection: &Connection, key: &KeySettings) -> St
             )
             .sql()?;
     }
+    Ok(())
+}
+
+pub(super) fn set_sealed_index(
+    connection: &Connection,
+    key: &KeyFingerprint,
+    message: &[u8],
+) -> StoreResult<()> {
+    connection
+        .execute(
+            "INSERT INTO sealed_index(fingerprint, message) VALUES (?1, ?2) \
+             ON CONFLICT(fingerprint) DO UPDATE SET message = excluded.message",
+            params![key.as_str(), message],
+        )
+        .sql()?;
     Ok(())
 }

@@ -9,12 +9,13 @@ use kryptopass_core::vault::{
 };
 use kryptopass_core::{Folder, FolderAppearance, FolderId, RecipientSet, SecretId, SecretLink};
 use kryptopass_identity::DeviceIdentity;
+use kryptopass_index::{FolderText, OpenIndex};
 use kryptopass_sync::{Clock, Fingerprint, RecordKind, Version, VersionDraft};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{collect_garbage, items, links, require_folder};
 use crate::convert::{
-    SqlResult, StoreResult, fingerprint_bytes, folder_id, id_bytes, item_id, text,
+    SqlResult, StoreResult, fingerprint_bytes, folder_id, id_bytes, item_id, text, version_id,
 };
 use crate::read;
 use kryptopass_core::util::{Ancestry, ancestry, is_clean_line, unix_millis};
@@ -25,6 +26,7 @@ const MAX_NAME_BYTES: usize = 1024;
 pub(super) fn add(
     connection: &Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     folder: &Folder,
     sealed: SealedFolder,
 ) -> StoreResult<()> {
@@ -33,22 +35,15 @@ pub(super) fn add(
         require_folder(connection, parent)?;
     }
     require_new(connection, folder.id)?;
-    let head = write_version(connection, identity, folder, &[], sealed)?;
+    let head = write_version(connection, identity, index, folder, &[], sealed)?;
     let parent = folder.parent_id.map(|id| text(id.0));
     connection
         .execute(
-            "INSERT INTO folders(id, head, parent_id, name, icon, color, sort_position) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
+            "INSERT INTO folders(id, head, parent_id, sort_position) \
+             VALUES (?1, ?2, ?3, \
                  (SELECT COALESCE(MAX(sort_position), -1) + 1 FROM folders \
                   WHERE parent_id IS ?3))",
-            params![
-                text(folder.id.0),
-                text(head.0),
-                parent,
-                folder.name,
-                folder.appearance.icon(),
-                folder.appearance.color(),
-            ],
+            params![text(folder.id.0), text(head.0), parent],
         )
         .sql()?;
     set_recipients(connection, folder.id, folder.default_recipients.as_ref())?;
@@ -60,23 +55,18 @@ pub(super) fn add(
 pub(super) fn update(
     connection: &Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     folder: &Folder,
     sealed: SealedFolder,
 ) -> StoreResult<()> {
     check_name(&folder.name)?;
     require_folder(connection, folder.id)?;
     let heads = items::record_heads(connection, &text(folder.id.0))?;
-    let head = write_version(connection, identity, folder, &heads, sealed)?;
+    let head = write_version(connection, identity, index, folder, &heads, sealed)?;
     connection
         .execute(
-            "UPDATE folders SET head = ?1, name = ?2, icon = ?3, color = ?4 WHERE id = ?5",
-            params![
-                text(head.0),
-                folder.name,
-                folder.appearance.icon(),
-                folder.appearance.color(),
-                text(folder.id.0),
-            ],
+            "UPDATE folders SET head = ?1 WHERE id = ?2",
+            params![text(head.0), text(folder.id.0)],
         )
         .sql()?;
     set_recipients(connection, folder.id, folder.default_recipients.as_ref())
@@ -85,15 +75,16 @@ pub(super) fn update(
 pub(super) fn move_to(
     connection: &Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     id: FolderId,
     destination: Option<FolderId>,
     before: Option<FolderId>,
     sealed: Option<SealedFolder>,
 ) -> StoreResult<()> {
-    let all = read::folders(connection)?;
+    let all = read::folder_rows(connection)?;
     let parents: HashMap<FolderId, Option<FolderId>> = all
         .iter()
-        .map(|folder| (folder.id, folder.parent_id))
+        .map(|folder| (folder.id, folder.parent))
         .collect();
     let former = *parents.get(&id).ok_or(StoreError::FolderNotFound)?;
     if let Some(destination) = destination {
@@ -117,7 +108,7 @@ pub(super) fn move_to(
     // `all` is in display order, so siblings keep their relative order.
     let mut siblings: Vec<FolderId> = all
         .iter()
-        .filter(|folder| folder.parent_id == destination && folder.id != id)
+        .filter(|folder| folder.parent == destination && folder.id != id)
         .map(|folder| folder.id)
         .collect();
     let position = before
@@ -126,14 +117,11 @@ pub(super) fn move_to(
     siblings.insert(position, id);
     match sealed {
         Some(sealed) => {
-            let mut moved = all
-                .iter()
-                .find(|folder| folder.id == id)
-                .cloned()
-                .ok_or(StoreError::FolderNotFound)?;
+            let mut moved =
+                read::folder(connection, index, id)?.ok_or(StoreError::FolderNotFound)?;
             moved.parent_id = destination;
             let heads = items::record_heads(connection, &text(id.0))?;
-            let head = write_version(connection, identity, &moved, &heads, sealed)?;
+            let head = write_version(connection, identity, index, &moved, &heads, sealed)?;
             connection
                 .execute(
                     "UPDATE folders SET head = ?1, parent_id = ?2 WHERE id = ?3",
@@ -154,7 +142,7 @@ pub(super) fn move_to(
     if former != destination {
         let left: Vec<FolderId> = all
             .iter()
-            .filter(|folder| folder.parent_id == former && folder.id != id)
+            .filter(|folder| folder.parent == former && folder.id != id)
             .map(|folder| folder.id)
             .collect();
         persist_order(connection, &left)?;
@@ -165,33 +153,35 @@ pub(super) fn move_to(
 pub(super) fn remove(
     connection: &Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     id: FolderId,
     contents: FolderContents,
 ) -> StoreResult<()> {
-    let all = read::folders(connection)?;
+    let all = read::folder_rows(connection)?;
     let folder = all
         .iter()
         .find(|folder| folder.id == id)
         .ok_or(StoreError::FolderNotFound)?;
-    let parent = folder.parent_id;
+    let parent = folder.parent;
     match contents {
         FolderContents::Reparent => {
             // The vault moved items and subfolders out with new versions.
             if !items_in(connection, &HashSet::from([id]))?.is_empty()
-                || all.iter().any(|folder| folder.parent_id == Some(id))
+                || all.iter().any(|folder| folder.parent == Some(id))
             {
                 return Err(StoreError::Rejected("the folder is not empty"));
             }
             delete_with_mark(connection, identity, id)?;
             let left: Vec<FolderId> = all
                 .iter()
-                .filter(|folder| folder.parent_id == parent && folder.id != id)
+                .filter(|folder| folder.parent == parent && folder.id != id)
                 .map(|folder| folder.id)
                 .collect();
             persist_order(connection, &left)?;
         }
         FolderContents::Delete => {
             let subtree = subtree(&all, id);
+            require_shown(connection, index, &all, &subtree)?;
             let removed: HashSet<SecretId> =
                 items_in(connection, &subtree.iter().copied().collect())?
                     .into_iter()
@@ -205,7 +195,7 @@ pub(super) fn remove(
             }
             let left: Vec<FolderId> = all
                 .iter()
-                .filter(|folder| folder.parent_id == parent && folder.id != id)
+                .filter(|folder| folder.parent == parent && folder.id != id)
                 .map(|folder| folder.id)
                 .collect();
             persist_order(connection, &left)?;
@@ -220,15 +210,16 @@ pub(super) fn remove(
 pub(super) fn append(
     connection: &Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     folders: Vec<(Folder, SealedFolder)>,
     items: Vec<AppendItem>,
     pairs: &[SecretLink],
 ) -> StoreResult<()> {
     for (folder, sealed) in folders {
-        add(connection, identity, &folder, sealed)?;
+        add(connection, identity, index, &folder, sealed)?;
     }
     for item in items {
-        items::create_imported(connection, identity, item)?;
+        items::create_imported(connection, identity, index, item)?;
     }
     for link in pairs {
         if link.first.0 >= link.second.0 {
@@ -244,7 +235,11 @@ pub(super) fn append(
 /// Indexes folder versions the vault opened, then shows each folder as its
 /// newest readable version and places folders and items under parents that
 /// are now known.
-pub(super) fn index(connection: &Connection, versions: Vec<IndexedFolder>) -> StoreResult<()> {
+pub(super) fn index(
+    connection: &Connection,
+    index: &OpenIndex,
+    versions: Vec<IndexedFolder>,
+) -> StoreResult<()> {
     let mut touched = Vec::new();
     for IndexedFolder { id, folder, state } in versions {
         let key = text(id.0);
@@ -264,13 +259,18 @@ pub(super) fn index(connection: &Connection, versions: Vec<IndexedFolder>) -> St
             )
             .sql()?;
         if owner.as_deref() != Some(text(folder.0).as_str())
-            || indexed
             || !is_clean_line(&state.name, MAX_NAME_BYTES)
         {
             continue;
         }
+        if indexed {
+            // Only its names were missing: the folder did not change.
+            index.put_folder(id, folder_text(&state.name, &state.appearance));
+            continue;
+        }
         insert_index(
             connection,
+            index,
             id,
             &state.name,
             state.parent,
@@ -316,13 +316,6 @@ fn refresh(connection: &Connection, folder: FolderId) -> StoreResult<()> {
     else {
         return purge(connection, &key);
     };
-    let (name, icon, color): (String, String, String) = connection
-        .query_row(
-            "SELECT name, icon, color FROM folder_index WHERE version_id = ?1",
-            [text(head.0)],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .sql()?;
     let shown: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1)",
@@ -333,19 +326,19 @@ fn refresh(connection: &Connection, folder: FolderId) -> StoreResult<()> {
     if shown {
         connection
             .execute(
-                "UPDATE folders SET head = ?1, name = ?2, icon = ?3, color = ?4 WHERE id = ?5",
-                params![text(head.0), name, icon, color, key],
+                "UPDATE folders SET head = ?1 WHERE id = ?2",
+                params![text(head.0), key],
             )
             .sql()?;
     } else {
         // It starts at the root; `place_folders` gives it its parent.
         connection
             .execute(
-                "INSERT INTO folders(id, head, parent_id, name, icon, color, sort_position) \
-                 VALUES (?1, ?2, NULL, ?3, ?4, ?5, \
+                "INSERT INTO folders(id, head, parent_id, sort_position) \
+                 VALUES (?1, ?2, NULL, \
                      (SELECT COALESCE(MAX(sort_position), -1) + 1 FROM folders \
                       WHERE parent_id IS NULL))",
-                params![key, text(head.0), name, icon, color],
+                params![key, text(head.0)],
             )
             .sql()?;
     }
@@ -468,6 +461,7 @@ pub(crate) fn purge(connection: &Connection, record: &str) -> StoreResult<()> {
 fn write_version(
     connection: &Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     folder: &Folder,
     parents: &[VersionId],
     sealed: SealedFolder,
@@ -504,6 +498,7 @@ fn write_version(
     items::insert_signed(connection, &signed, [])?;
     insert_index(
         connection,
+        index,
         version,
         &folder.name,
         folder.parent_id,
@@ -515,6 +510,7 @@ fn write_version(
 
 fn insert_index(
     connection: &Connection,
+    index: &OpenIndex,
     version: VersionId,
     name: &str,
     parent: Option<FolderId>,
@@ -523,17 +519,11 @@ fn insert_index(
 ) -> StoreResult<()> {
     connection
         .execute(
-            "INSERT INTO folder_index(version_id, name, parent, icon, color) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                text(version.0),
-                name,
-                parent.map(|parent| text(parent.0)),
-                appearance.icon(),
-                appearance.color(),
-            ],
+            "INSERT INTO folder_index(version_id, parent) VALUES (?1, ?2)",
+            params![text(version.0), parent.map(|parent| text(parent.0))],
         )
         .sql()?;
+    index.put_folder(version, folder_text(name, appearance));
     for fingerprint in recipients.map_or(&[][..], RecipientSet::as_slice) {
         connection
             .execute(
@@ -543,6 +533,37 @@ fn insert_index(
             .sql()?;
     }
     Ok(())
+}
+
+fn folder_text(name: &str, appearance: &FolderAppearance) -> FolderText {
+    FolderText {
+        name: name.to_owned(),
+        icon: appearance.icon().to_owned(),
+        color: appearance.color().to_owned(),
+    }
+}
+
+/// Refuses to delete what the person cannot see: folders or items whose
+/// names wait for a locked key.
+fn require_shown(
+    connection: &Connection,
+    index: &OpenIndex,
+    all: &[read::FolderRow],
+    subtree: &[FolderId],
+) -> StoreResult<()> {
+    let folders: HashSet<FolderId> = subtree.iter().copied().collect();
+    let heads = item_heads_in(connection, &folders)?;
+    let shown = index.read(|texts| {
+        all.iter()
+            .filter(|folder| folders.contains(&folder.id))
+            .all(|folder| texts.folders.contains_key(&folder.head))
+            && heads.iter().all(|(_, head)| texts.items.contains_key(head))
+    });
+    if shown {
+        Ok(())
+    } else {
+        Err(StoreError::Locked)
+    }
 }
 
 /// A new folder's id must be unused, and never one deleted for good.
@@ -564,36 +585,50 @@ fn require_new(connection: &Connection, id: FolderId) -> StoreResult<()> {
 
 /// Items whose head is in one of `folders`.
 fn items_in(connection: &Connection, folders: &HashSet<FolderId>) -> StoreResult<Vec<SecretId>> {
+    Ok(item_heads_in(connection, folders)?
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect())
+}
+
+fn item_heads_in(
+    connection: &Connection,
+    folders: &HashSet<FolderId>,
+) -> StoreResult<Vec<(SecretId, VersionId)>> {
     let mut statement = connection
         .prepare(
-            "SELECT i.id, x.folder_id FROM items i JOIN item_index x ON x.version_id = i.head \
+            "SELECT i.id, x.folder_id, i.head FROM items i JOIN item_index x ON x.version_id = i.head \
              WHERE x.folder_id IS NOT NULL",
         )
         .sql()?;
     let rows = statement
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .sql()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .sql()?;
     let mut found = Vec::new();
-    for (item, folder) in rows {
+    for (item, folder, head) in rows {
         if folders.contains(&folder_id(&folder)?) {
-            found.push(item_id(&item)?);
+            found.push((item_id(&item)?, version_id(&head)?));
         }
     }
     Ok(found)
 }
 
 /// `root` and every folder below it, parents before children.
-fn subtree(all: &[Folder], root: FolderId) -> Vec<FolderId> {
+fn subtree(all: &[read::FolderRow], root: FolderId) -> Vec<FolderId> {
     let mut order = vec![root];
     let mut index = 0;
     while let Some(&current) = order.get(index) {
         order.extend(
             all.iter()
-                .filter(|folder| folder.parent_id == Some(current))
+                .filter(|folder| folder.parent == Some(current))
                 .map(|folder| folder.id),
         );
         index += 1;

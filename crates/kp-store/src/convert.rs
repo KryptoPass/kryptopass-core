@@ -8,6 +8,7 @@ use kp_template::TemplateId;
 use kryptopass_core::vault::{Author, StoreError};
 use kryptopass_core::vault::{Hlc, VersionId};
 use kryptopass_core::{EntryIcon, FolderId, KeyFingerprint, RecipientSet, SecretId};
+use kryptopass_index::IconText;
 use rusqlite::ErrorCode;
 use uuid::Uuid;
 
@@ -145,29 +146,27 @@ pub(crate) fn fingerprint_text(bytes: &[u8]) -> StoreResult<String> {
         .map_err(|_| StoreError::Rejected("invalid recipient fingerprint"))
 }
 
-/// The three icon columns: theme name, image asset id, favicon host.
-pub(crate) type IconColumns = (Option<String>, Option<String>, Option<String>);
-
-pub(crate) fn icon(columns: IconColumns) -> StoreResult<Option<EntryIcon>> {
-    let icon = match columns {
-        (None, None, None) => return Ok(None),
-        (Some(name), None, None) => EntryIcon::Theme { name },
-        (None, Some(asset), None) => EntryIcon::Image {
-            asset_id: uuid(&asset)?,
+/// An icon from its image column and its name in the index.
+pub(crate) fn icon(image: Option<&str>, name: Option<&IconText>) -> StoreResult<Option<EntryIcon>> {
+    let icon = match (image, name) {
+        (Some(asset), _) => EntryIcon::Image {
+            asset_id: uuid(asset)?,
         },
-        (None, None, Some(host)) => EntryIcon::Favicon { host },
-        _ => return Err(corrupt("icon")),
+        (None, Some(IconText::Theme(name))) => EntryIcon::Theme { name: name.clone() },
+        (None, Some(IconText::Favicon(host))) => EntryIcon::Favicon { host: host.clone() },
+        (None, None) => return Ok(None),
     };
     icon.validate().map_err(|_| corrupt("icon"))?;
     Ok(Some(icon))
 }
 
-pub(crate) fn icon_columns(icon: Option<&EntryIcon>) -> IconColumns {
+/// An icon as its image column or its name in the index.
+pub(crate) fn icon_parts(icon: Option<&EntryIcon>) -> (Option<String>, Option<IconText>) {
     match icon {
-        None => (None, None, None),
-        Some(EntryIcon::Theme { name }) => (Some(name.clone()), None, None),
-        Some(EntryIcon::Image { asset_id }) => (None, Some(text(*asset_id)), None),
-        Some(EntryIcon::Favicon { host }) => (None, None, Some(host.clone())),
+        None => (None, None),
+        Some(EntryIcon::Image { asset_id }) => (Some(text(*asset_id)), None),
+        Some(EntryIcon::Theme { name }) => (None, Some(IconText::Theme(name.clone()))),
+        Some(EntryIcon::Favicon { host }) => (None, Some(IconText::Favicon(host.clone()))),
     }
 }
 

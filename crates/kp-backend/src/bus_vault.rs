@@ -178,32 +178,23 @@ fn summary(
         icon_key: icon_key_for(vault, meta),
         ..Item::default()
     };
-    let Some(login) = logins.iter().find(|login| login.id == meta.id) else {
+    if !logins.iter().any(|login| login.id == meta.id) {
+        return item;
+    }
+    let Ok(shown) = kryptopass_app::summary_of(vault, meta) else {
         return item;
     };
-    let Ok(credentials) = kryptopass_app::credentials(vault, login) else {
-        return item;
-    };
-    if let Some(user) = &credentials.username {
-        item.user = user.as_str().to_owned();
+    if let Some(user) = &shown.user {
+        item.user.clone_from(user);
         item.fields.push("username".into());
     }
-    if credentials.password.is_some() {
+    if shown.password {
         item.fields.push("password".into());
     }
-    if credentials.totp.is_some() {
+    if shown.totp {
         item.fields.push("totp".into());
     }
-    item.domain = credentials
-        .urls
-        .iter()
-        .find_map(|address| {
-            url::Url::parse(address.as_str())
-                .ok()?
-                .host_str()
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
+    item.domain = shown.domains.first().cloned().unwrap_or_default();
     item
 }
 

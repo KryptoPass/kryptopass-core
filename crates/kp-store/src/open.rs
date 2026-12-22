@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result};
 use kryptopass_identity::DeviceIdentity;
+use kryptopass_index::OpenIndex;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::sync::Arc;
@@ -22,9 +23,17 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl SqliteStore {
     /// Opens the store, creating the file and its schema if it is new.
-    /// Versions written through it are signed with `identity`.
+    /// Versions written through it are signed with `identity`. Its index is
+    /// its own and empty; see [`SqliteStore::with_index`].
     pub fn open(path: impl AsRef<Path>, identity: Arc<DeviceIdentity>) -> Result<Self> {
         Self::open_internal(path.as_ref(), true, identity)
+    }
+
+    /// Shares the names open in memory with every connection to this vault.
+    #[must_use]
+    pub fn with_index(mut self, index: Arc<OpenIndex>) -> Self {
+        self.index = index;
+        self
     }
 
     /// Opens an existing store without creating the file or its directory.
@@ -43,26 +52,7 @@ impl SqliteStore {
             schema::prevalidate(path)?;
         }
 
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        if create {
-            flags |= OpenFlags::SQLITE_OPEN_CREATE;
-        }
-        let mut connection = Connection::open_with_flags(path, flags)
-            .map_err(|_| anyhow::anyhow!("could not open the store"))?;
-        connection
-            .busy_timeout(BUSY_TIMEOUT)
-            .context("could not configure the store")?;
-        connection
-            .execute_batch(
-                "PRAGMA foreign_keys = ON;
-                 PRAGMA synchronous = FULL;
-                 PRAGMA trusted_schema = OFF;
-                 PRAGMA secure_delete = ON;",
-            )
-            .map_err(|_| anyhow::anyhow!("could not configure the store"))?;
-        set_private_database_permissions(path)?;
+        let mut connection = connect(path, create)?;
         schema::initialize(&mut connection)?;
         connection
             .pragma_update(None, "journal_mode", "WAL")
@@ -74,6 +64,32 @@ impl SqliteStore {
         Ok(Self {
             connection,
             identity,
+            index: Arc::new(OpenIndex::new()),
         })
     }
+}
+
+/// A writable connection with the safeguards every one has.
+pub(crate) fn connect(path: &Path, create: bool) -> Result<Connection> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if create {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let connection = Connection::open_with_flags(path, flags)
+        .map_err(|_| anyhow::anyhow!("could not open the store"))?;
+    connection
+        .busy_timeout(BUSY_TIMEOUT)
+        .context("could not configure the store")?;
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+                 PRAGMA synchronous = FULL;
+                 PRAGMA trusted_schema = OFF;
+                 PRAGMA secure_delete = ON;",
+        )
+        .map_err(|_| anyhow::anyhow!("could not configure the store"))?;
+    set_private_database_permissions(path)?;
+    Ok(connection)
 }

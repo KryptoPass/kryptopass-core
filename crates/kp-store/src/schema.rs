@@ -1,22 +1,25 @@
-//! Store identity and the layout of schema version 2.
+//! Store identity and the layout of schema version 3.
 //!
 //! Two layers share the file. The Sync layer is the truth: every signed
 //! version (`versions` with its parents, recipients and attachments), the
 //! encrypted blobs they name, the deletion marks and which records were
 //! exchanged with each peer. It holds versions this device cannot open as
-//! they came. The local index is derived: `item_index` has the state of the
-//! versions this device opened, and `items` the head shown for each readable
-//! item with its local revision. `default_recipients` and `key_settings` hold
+//! they came. The local index is derived: `item_index` has the structure of
+//! the versions this device opened, and `items` the head shown for each
+//! readable item with its local revision. Names, templates and icons are in
+//! no column: `sealed_index` keeps them as one OpenPGP message per key of
+//! this device (`kp-index`). `default_recipients` and `key_settings` hold
 //! the vault's settings; no table singles out a key.
 //!
-//! Version 1 was the store Desktop had before this one. Its files are refused
-//! and left untouched; there is no migration because no vault is in production.
+//! Version 2 had those names in clear; `upgrade` moves them to the index.
+//! Version 1 was the store Desktop had before. Its files are refused and left
+//! untouched.
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::path::Path;
 
-pub(crate) const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 3;
 pub(crate) const APPLICATION_ID: i64 = 0x4b50_5331;
 
 const SCHEMA: &str = "
@@ -26,9 +29,6 @@ CREATE TABLE folders (
     id TEXT PRIMARY KEY NOT NULL,
     head TEXT NOT NULL REFERENCES folder_index(version_id) DEFERRABLE INITIALLY DEFERRED,
     parent_id TEXT REFERENCES folders(id) ON DELETE RESTRICT,
-    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
-    icon TEXT NOT NULL DEFAULT 'folder',
-    color TEXT NOT NULL DEFAULT 'transparent',
     sort_position INTEGER NOT NULL DEFAULT 0
         CHECK(sort_position >= 0 AND typeof(sort_position) = 'integer'),
     CHECK(parent_id IS NULL OR parent_id <> id)
@@ -102,36 +102,33 @@ CREATE TABLE peer_records (
     record_id TEXT NOT NULL,
     PRIMARY KEY(peer, record_id)
 );
--- The state of folder versions this device opened.
+-- The structure of folder versions this device opened.
 CREATE TABLE folder_index (
     version_id TEXT PRIMARY KEY NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
-    name TEXT NOT NULL CHECK(length(trim(name)) > 0),
     -- The parent its writer chose; it may not be known here.
-    parent TEXT,
-    icon TEXT NOT NULL,
-    color TEXT NOT NULL
+    parent TEXT
 );
 CREATE TABLE folder_index_recipients (
     version_id TEXT NOT NULL REFERENCES folder_index(version_id) ON DELETE CASCADE,
     fingerprint TEXT NOT NULL CHECK(length(fingerprint) IN (40, 64)),
     PRIMARY KEY(version_id, fingerprint)
 );
--- The state of item versions this device opened.
+-- The structure of item versions this device opened.
 CREATE TABLE item_index (
     version_id TEXT PRIMARY KEY NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
     -- The folder the state names, and the same folder once it is known here;
     -- until then, or once it is gone, the item shows at the root.
     wanted_folder TEXT,
     folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
-    title TEXT NOT NULL CHECK(length(trim(title)) > 0),
-    template TEXT NOT NULL CHECK(length(template) > 0),
     favorite INTEGER NOT NULL CHECK(favorite IN (0, 1)),
     trashed INTEGER NOT NULL CHECK(trashed IN (0, 1)),
-    icon_theme TEXT,
-    icon_asset_id TEXT REFERENCES entry_icon_assets(id) ON DELETE RESTRICT,
-    icon_favicon_host TEXT,
-    CHECK((icon_theme IS NOT NULL) + (icon_asset_id IS NOT NULL)
-          + (icon_favicon_host IS NOT NULL) <= 1)
+    icon_asset_id TEXT REFERENCES entry_icon_assets(id) ON DELETE RESTRICT
+);
+-- Names and searchable values, as an OpenPGP message to each key.
+CREATE TABLE sealed_index (
+    fingerprint TEXT PRIMARY KEY NOT NULL CHECK(length(fingerprint) IN (40, 64)),
+    message BLOB NOT NULL
+        CHECK(typeof(message) = 'blob' AND length(message) BETWEEN 1 AND 67108864)
 );
 -- Readable items: the head shown and the local revision.
 CREATE TABLE items (
@@ -179,8 +176,8 @@ CREATE INDEX items_by_head ON items(head);
 ";
 
 /// One probe per table, so a damaged or foreign schema fails on open.
-const PROBES: [&str; 18] = [
-    "SELECT id, head, parent_id, name, icon, color, sort_position FROM folders LIMIT 0",
+const PROBES: [&str; 19] = [
+    "SELECT id, head, parent_id, sort_position FROM folders LIMIT 0",
     "SELECT folder_id, fingerprint FROM folder_recipients LIMIT 0",
     "SELECT id, png FROM entry_icon_assets LIMIT 0",
     "SELECT id, record_kind, record_id, author, clock_millis, clock_counter, state, \
@@ -193,10 +190,11 @@ const PROBES: [&str; 18] = [
      FROM deletions LIMIT 0",
     "SELECT record_id, fingerprint FROM deletion_recipients LIMIT 0",
     "SELECT peer, record_id FROM peer_records LIMIT 0",
-    "SELECT version_id, name, parent, icon, color FROM folder_index LIMIT 0",
+    "SELECT version_id, parent FROM folder_index LIMIT 0",
     "SELECT version_id, fingerprint FROM folder_index_recipients LIMIT 0",
-    "SELECT version_id, wanted_folder, folder_id, title, template, favorite, trashed, \
-     icon_theme, icon_asset_id, icon_favicon_host FROM item_index LIMIT 0",
+    "SELECT version_id, wanted_folder, folder_id, favorite, trashed, icon_asset_id \
+     FROM item_index LIMIT 0",
+    "SELECT fingerprint, message FROM sealed_index LIMIT 0",
     "SELECT id, head, revision FROM items LIMIT 0",
     "SELECT first_item_id, second_item_id FROM item_links LIMIT 0",
     "SELECT fingerprint FROM default_recipients LIMIT 0",
@@ -275,7 +273,7 @@ pub(crate) fn prevalidate(path: &Path) -> Result<()> {
     verify(&connection)
 }
 
-fn pragma_i64(connection: &Connection, name: &str) -> Result<i64> {
+pub(crate) fn pragma_i64(connection: &Connection, name: &str) -> Result<i64> {
     connection
         .pragma_query_value(None, name, |row| row.get(0))
         .map_err(|_| anyhow::anyhow!("could not read store metadata"))

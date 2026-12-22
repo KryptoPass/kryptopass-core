@@ -40,6 +40,14 @@ pub trait Cipher {
 
     fn decrypt(&self, ciphertext: &[u8]) -> Result<SensitiveBytes, CipherError>;
 
+    /// Encrypts the vault's index to one key of this device. Larger than an
+    /// item, up to `MAX_INDEX_BYTES`.
+    fn encrypt_index(&self, plaintext: &[u8], key: &KeyFingerprint)
+    -> Result<Vec<u8>, CipherError>;
+
+    /// Decrypts an index written by [`Cipher::encrypt_index`].
+    fn decrypt_index(&self, message: &[u8]) -> Result<SensitiveBytes, CipherError>;
+
     /// The keys whose secret part is on this device, by primary fingerprint.
     /// Any of them decrypts what was encrypted to it; none is special.
     fn secret_keys(&self) -> Result<Vec<KeyFingerprint>, CipherError>;

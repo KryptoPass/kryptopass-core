@@ -6,10 +6,11 @@
 
 use kryptopass_core::vault::{
     AppendItem, Base, Hlc, IndexedVersion, ItemState, LinkChange, OpenedState, Parents, PutItem,
-    StoreError, VersionId,
+    StoreError, Summary, VersionId,
 };
 use kryptopass_core::{RecipientSet, SecretId};
 use kryptopass_identity::DeviceIdentity;
+use kryptopass_index::{ItemText, OpenIndex};
 use kryptopass_sync::{
     Clock, Deletion, DeletionDraft, Digest, Fingerprint, RecordKind, Version, VersionDraft,
     blob_hash,
@@ -18,9 +19,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{bump_revision, check_ciphertext, collect_garbage, links, store_icon_asset};
 use crate::convert::{
-    IconColumns, SqlResult, StoreResult, clock, clock_params, corrupt, fingerprint_bytes,
-    fingerprint_text, icon_columns, id_bytes, id_from_bytes, item_id, revision, revision_param,
-    text, version_id,
+    SqlResult, StoreResult, clock, clock_params, corrupt, fingerprint_bytes, fingerprint_text,
+    icon_parts, id_bytes, id_from_bytes, item_id, revision, revision_param, text, version_id,
 };
 use crate::{graph, read};
 use kryptopass_core::util::{has_control_characters, is_clean_line, unix_millis};
@@ -33,6 +33,7 @@ const MAX_PARENTS: usize = 16;
 pub(super) fn put(
     connection: &Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     put: PutItem,
 ) -> StoreResult<()> {
     let PutItem {
@@ -63,7 +64,7 @@ pub(super) fn put(
                 sealed_state,
                 content: &record.ciphertext,
             };
-            local.write(connection, identity)?;
+            local.write(connection, identity, index, None)?;
             insert_item(connection, meta.id, meta.head)?;
         }
         Base::Revision(base) => {
@@ -80,7 +81,8 @@ pub(super) fn put(
                 Parents::Head => vec![head],
                 Parents::Merge(list) => merge_parents(connection, meta.id, head, list)?,
             };
-            if head_template(connection, head)? != meta.state.template.as_str() {
+            let shown = index.item(head).ok_or(StoreError::Locked)?;
+            if shown.template != meta.state.template.as_str() {
                 return Err(StoreError::Rejected("an item cannot change its template"));
             }
             let local = LocalVersion {
@@ -92,7 +94,11 @@ pub(super) fn put(
                 sealed_state,
                 content: &record.ciphertext,
             };
-            local.write(connection, identity)?;
+            // The same encrypted content shows the same values.
+            let summary = has_content(connection, head, &record.ciphertext)?
+                .then(|| shown.summary.clone())
+                .flatten();
+            local.write(connection, identity, index, summary)?;
             connection
                 .execute(
                     "UPDATE items SET head = ?1, revision = ?2 WHERE id = ?3",
@@ -116,6 +122,7 @@ pub(super) fn put(
 pub(super) fn create_imported(
     connection: &Connection,
     identity: &DeviceIdentity,
+    index: &OpenIndex,
     item: AppendItem,
 ) -> StoreResult<()> {
     let AppendItem {
@@ -141,6 +148,7 @@ pub(super) fn create_imported(
     put(
         connection,
         identity,
+        index,
         PutItem {
             record: kryptopass_core::vault::ItemRecord {
                 meta: meta.clone(),
@@ -163,6 +171,7 @@ pub(super) fn create_imported(
         put(
             connection,
             identity,
+            index,
             PutItem {
                 record: kryptopass_core::vault::ItemRecord {
                     meta: meta.clone(),
@@ -374,7 +383,11 @@ pub(crate) fn insert_signed(
 }
 
 /// Indexes versions the vault opened, then refreshes the items they belong to.
-pub(super) fn index(connection: &Connection, versions: Vec<IndexedVersion>) -> StoreResult<()> {
+pub(super) fn index(
+    connection: &Connection,
+    index: &OpenIndex,
+    versions: Vec<IndexedVersion>,
+) -> StoreResult<()> {
     let mut items = Vec::new();
     for IndexedVersion { id, item, state } in versions {
         let key = text(id.0);
@@ -386,17 +399,20 @@ pub(super) fn index(connection: &Connection, versions: Vec<IndexedVersion>) -> S
             )
             .optional()
             .sql()?;
-        // Versions are identified by their ids; the title only names the item for a person
-        // and never decides whether a version is indexed.
-        if is_indexed(connection, &key)? {
-            continue;
-        }
         if owner.as_deref() != Some(text(item.0).as_str()) {
             // Never silent: a readable version left out shows as unreadable in the list.
             tracing::warn!(version = %key, "received version not indexed: it does not belong to the item it names");
             continue;
         }
-        insert_index(connection, id, &received_columns(connection, state)?)?;
+        // Versions are identified by their ids; the title only names the item for a person
+        // and never decides whether a version is indexed.
+        let columns = received_columns(connection, state)?;
+        if is_indexed(connection, &key)? {
+            // Only its names were missing: the item did not change.
+            index.put_item(id, columns.text);
+            continue;
+        }
+        insert_index(connection, index, id, columns)?;
         if !items.contains(&item) {
             items.push(item);
         }
@@ -480,7 +496,15 @@ struct LocalVersion<'a> {
 }
 
 impl LocalVersion<'_> {
-    fn write(self, connection: &Connection, identity: &DeviceIdentity) -> StoreResult<()> {
+    fn write(
+        self,
+        connection: &Connection,
+        identity: &DeviceIdentity,
+        index: &OpenIndex,
+        summary: Option<Summary>,
+    ) -> StoreResult<()> {
+        let mut columns = IndexColumns::from_state(self.state);
+        columns.text.summary = summary;
         let content_hash = blob_hash(self.content);
         let signed = Version::sign(
             VersionDraft {
@@ -505,36 +529,36 @@ impl LocalVersion<'_> {
         )
         .map_err(|_| StoreError::Rejected("version could not be signed"))?;
         insert_signed(connection, &signed, [(content_hash, self.content.to_vec())])?;
-        insert_index(
-            connection,
-            self.version,
-            &IndexColumns::from_state(self.state),
-        )
+        insert_index(connection, index, self.version, columns)
     }
 }
 
-/// The columns of an index row.
+/// The columns of an index row, and the names the index keeps encrypted.
 struct IndexColumns {
     /// The folder the state names, known here or not.
     wanted_folder: Option<String>,
     folder: Option<String>,
-    title: String,
-    template: String,
     favorite: bool,
     trashed: bool,
-    icon: IconColumns,
+    image: Option<String>,
+    text: ItemText,
 }
 
 impl IndexColumns {
     fn from_state(state: &ItemState) -> Self {
+        let (image, icon) = icon_parts(state.icon.as_ref());
         Self {
             wanted_folder: state.folder.map(|folder| text(folder.0)),
             folder: state.folder.map(|folder| text(folder.0)),
-            title: state.title.clone(),
-            template: state.template.as_str().to_owned(),
             favorite: state.favorite,
             trashed: state.trashed,
-            icon: icon_columns(state.icon.as_ref()),
+            image,
+            text: ItemText {
+                title: state.title.clone(),
+                template: state.template.as_str().to_owned(),
+                icon,
+                summary: None,
+            },
         }
     }
 }
@@ -557,29 +581,33 @@ fn received_columns(connection: &Connection, state: OpenedState) -> StoreResult<
         }
         _ => None,
     };
-    let mut icon = icon_columns(state.icon.as_ref());
-    if let Some(asset) = &icon.1
+    let (mut image, icon) = icon_parts(state.icon.as_ref());
+    if let Some(asset) = &image
         && !exists(
             "SELECT EXISTS(SELECT 1 FROM entry_icon_assets WHERE id = ?1)",
             asset,
         )?
     {
-        icon = (None, None, None);
+        image = None;
     }
     Ok(IndexColumns {
         wanted_folder: state.folder.map(|folder| text(folder.0)),
         folder,
-        title: display_title(&state.title),
-        template: state.template.as_str().to_owned(),
         favorite: state.favorite,
         trashed: state.trashed,
-        icon,
+        image,
+        text: ItemText {
+            title: display_title(&state.title),
+            template: state.template.as_str().to_owned(),
+            icon,
+            summary: None,
+        },
     })
 }
 
 /// What the list shows for a title another device wrote. It is kept readable rather than
 /// refused: control characters become spaces, the ends are trimmed, the length is bounded,
-/// and a dash stands in when nothing printable is left (the index needs a non-empty title).
+/// and a dash stands in when nothing printable is left.
 fn display_title(title: &str) -> String {
     let printable: String = title
         .chars()
@@ -605,31 +633,29 @@ fn display_title(title: &str) -> String {
     }
 }
 
+/// Indexes a version. If the transaction fails later, the index keeps the
+/// names of a version nobody reads, which are never written to disk.
 fn insert_index(
     connection: &Connection,
+    index: &OpenIndex,
     version: VersionId,
-    columns: &IndexColumns,
+    columns: IndexColumns,
 ) -> StoreResult<()> {
-    let (theme, asset, host) = &columns.icon;
     connection
         .execute(
-            "INSERT INTO item_index(version_id, wanted_folder, folder_id, title, template, \
-                 favorite, trashed, icon_theme, icon_asset_id, icon_favicon_host) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO item_index(version_id, wanted_folder, folder_id, favorite, trashed, \
+                 icon_asset_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 text(version.0),
                 columns.wanted_folder,
                 columns.folder,
-                columns.title,
-                columns.template,
                 columns.favorite,
                 columns.trashed,
-                theme,
-                asset,
-                host,
+                columns.image,
             ],
         )
         .sql()?;
+    index.put_item(version, columns.text);
     Ok(())
 }
 
@@ -778,11 +804,16 @@ fn millis_param(millis: u64) -> StoreResult<i64> {
     clock_params(Hlc { millis, counter: 0 }).map(|(millis, _)| millis)
 }
 
-fn head_template(connection: &Connection, head: VersionId) -> StoreResult<String> {
+/// Whether `version` holds exactly this encrypted content.
+fn has_content(
+    connection: &Connection,
+    version: VersionId,
+    ciphertext: &[u8],
+) -> StoreResult<bool> {
     connection
         .query_row(
-            "SELECT template FROM item_index WHERE version_id = ?1",
-            [text(head.0)],
+            "SELECT content_hash IS ?2 FROM versions WHERE id = ?1",
+            params![text(version.0), blob_hash(ciphertext).as_slice()],
             |row| row.get(0),
         )
         .sql()
