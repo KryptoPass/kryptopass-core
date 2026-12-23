@@ -6,8 +6,8 @@ use kryptopass_core::ItemContent;
 use kryptopass_core::vault::{ItemMeta, Summary, VaultError};
 use url::Url;
 
-use crate::browser;
 use crate::error::AppError;
+use crate::login;
 use crate::search::indexed_fields;
 use crate::session::AppVault;
 
@@ -30,10 +30,10 @@ pub fn summary_of(vault: &AppVault, meta: &ItemMeta) -> Result<Summary, AppError
 
 fn summarize(content: &ItemContent, template: &Template) -> Summary {
     let mut summary = Summary::default();
-    if browser::is_fillable(template) {
-        summary.user = browser::username(content, template).map(|text| text.as_str().to_owned());
-        summary.password = browser::password(content, template).is_some();
-        summary.totp = browser::totp(content, template).is_some();
+    if login::is_fillable(template) {
+        summary.user = login::username(content, template).map(|text| text.as_str().to_owned());
+        summary.password = login::password(content, template).is_some();
+        summary.totp = login::totp(content, template).is_some();
     }
     for field in indexed_fields(template) {
         let Some(value) = content.value(field.id.as_str()) else {

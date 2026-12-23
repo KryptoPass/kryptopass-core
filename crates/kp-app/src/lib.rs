@@ -12,24 +12,24 @@
 #![forbid(unsafe_code)]
 
 mod actions;
-mod browser;
 mod draft;
 mod error;
 mod form;
 mod generator;
 mod import;
+mod login;
 mod search;
 mod session;
 mod summary;
 mod sync;
 
 pub use actions::{qr_payload, totp_code};
-pub use browser::{Candidate, Credentials, candidates, credentials};
 pub use draft::{Draft, Origin};
 pub use error::AppError;
 pub use form::{Form, FormChoice, FormField, FormSection};
 pub use generator::{generate_for, settings_for};
 pub use import::{Adaptations, PreparedImport, importers, prepare_import, read_export};
+pub use login::{Candidate, Credentials, candidates, credentials};
 pub use search::{VaultSearchSource, catalog_records};
 pub use session::{AppVault, VaultSession};
 pub use summary::summary_of;

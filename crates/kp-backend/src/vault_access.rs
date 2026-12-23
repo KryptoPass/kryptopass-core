@@ -36,7 +36,7 @@ pub fn vault_path() -> Result<PathBuf> {
 
 /// The private directory of the device profile: identity and trust.
 pub fn profile_directory() -> Result<PathBuf> {
-    Ok(paths::browser_state_directory(app_id())?.join(PROFILE_DIRECTORY))
+    Ok(paths::data_directory(app_id())?.join(PROFILE_DIRECTORY))
 }
 
 /// The templates items are built from.

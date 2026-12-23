@@ -1,8 +1,8 @@
 # KryptoPass Core — guía de trabajo
 
 Crates de Rust sin UI: bóveda, plantillas, almacén SQLite, OpenPGP con GnuPG,
-búsqueda privada, identidad del dispositivo, pairing, peers, Sync, LAN/Internet,
-navegador y pinentry. Desktop las usa por ruta
+búsqueda privada, identidad del dispositivo, pairing, peers, Sync, LAN/Internet
+y pinentry. Desktop las usa por ruta
 (`../kryptopass-desktop`, CXX-Qt + QML) y Android a través de `kp-ffi`
 (UniFFI; `../kryptopass-android`, módulo `core-ffi`). La UI presenta y el core decide y
 ejecuta: cifrado, persistencia, autorización de lectura e invalidación.

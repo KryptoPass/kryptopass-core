@@ -160,8 +160,8 @@ pub fn with_identity_catalog<T>(
     Ok(value)
 }
 
-/// Private application directory for browser pairing metadata, separate from vault content.
-pub fn browser_state_directory(app_id: &str) -> Result<PathBuf> {
+/// Private application data directory, where the vault and the device profile live.
+pub fn data_directory(app_id: &str) -> Result<PathBuf> {
     let path = default_database_path(app_id)?;
     Ok(path
         .parent()

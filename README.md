@@ -1,7 +1,7 @@
 # KryptoPass Core
 
-Crates de Rust sin UI de KryptoPass: bóveda, OpenPGP, Sync, dispositivos,
-navegador y pinentry. Las apps los usan por ruta desde un checkout hermano:
+Crates de Rust sin UI de KryptoPass: bóveda, OpenPGP, Sync, dispositivos
+y pinentry. Las apps los usan por ruta desde un checkout hermano:
 
 ```
 KryptoPass.org/

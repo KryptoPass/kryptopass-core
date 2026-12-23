@@ -50,12 +50,6 @@ need_stdout = true
 default_watch = false
 watch = ["crates/kp-lan", "justfile", "bacon.toml"]
 
-[jobs.browser]
-command = ["just", "browser-build"]
-need_stdout = true
-default_watch = false
-watch = ["crates/kp-browser", "Cargo.toml"]
-
 [jobs.pinentry]
 command = ["just", "pinentry-build"]
 need_stdout = true

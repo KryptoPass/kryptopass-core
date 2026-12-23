@@ -29,7 +29,7 @@ pub enum AppError {
     NoGenerator,
     #[error("the value does not fit the field")]
     WrongShape,
-    #[error("the item cannot be filled into a browser")]
+    #[error("the item has no login to fill")]
     NotFillable,
     #[error("the one-time code configuration is invalid")]
     InvalidTotp,

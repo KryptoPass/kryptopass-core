@@ -494,7 +494,7 @@ fn diverging_edits_become_a_conflict_the_person_settles_field_by_field() {
 }
 
 #[test]
-fn the_browser_only_sees_fillable_items_at_the_revision_it_was_offered() {
+fn only_fillable_logins_are_offered_and_read_at_that_revision() {
     let device = Device::new();
     let mut session = device.session();
     let login = device.create(

@@ -90,11 +90,6 @@ p2p-demo:
 # Integraciones
 #
 
-# Proxy de navegador sin Qt. Desktop lo construye con su `just browser-build`.
-[group('Integraciones')]
-browser-build:
-    cargo build -p kp-browser --bin kryptopass-browser-proxy
-
 # Pinentry de aprobaciones. Desktop lo construye con su `just pinentry-build`.
 [group('Integraciones')]
 pinentry-build:

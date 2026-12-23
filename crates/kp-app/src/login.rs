@@ -1,7 +1,7 @@
-//! What the browser extension may fill, decided by templates.
+//! Which items are logins and what they fill, decided by templates.
 //!
-//! An item is fillable when its template has a field the browser matches
-//! sites with (`browser-match`) and a password field. Which value is the
+//! An item is fillable when its template has a field that matches
+//! sites (`browser-match`) and a password field. Which value is the
 //! username, the password or the one-time code comes from the fields'
 //! `autocomplete` tokens and types, never from the item's kind.
 
@@ -12,7 +12,7 @@ use kryptopass_core::{FieldValue, ItemContent, SecretId, SensitiveText};
 use crate::error::AppError;
 use crate::session::AppVault;
 
-/// An item the browser may offer, without its values.
+/// A login that may be offered, without its values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub id: SecretId,
