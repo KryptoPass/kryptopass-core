@@ -1,16 +1,20 @@
-//! Read access to the open vault for `org.kryptopass.Vault.Items` (kp-bus).
+//! Read access to the open vault for `org.kryptopass.Vault` (kp-bus): `Items`
+//! and `Fill`.
 //!
-//! Runs on kp-bus's blocking threads, through the same background view as
-//! the browser integration. Nothing is read while the vault is locked, and
+//! Runs on kp-bus's blocking threads, through a background view. Nothing is read while the vault is locked, and
 //! only login items (the fillable ones) expose fields to copy.
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kryptopass_app::{AppVault, Candidate};
-use kryptopass_bus::{ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item, SearchOptions, VaultError};
+use kryptopass_app::{AppVault, Candidate, Credentials};
+use kryptopass_bus::{
+    FillAccount, FillField, FillValues, ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item,
+    SearchOptions, VaultError,
+};
 use kryptopass_core::vault::ItemMeta;
-use kryptopass_core::{EntryIcon, FolderId, SecretId};
+use kryptopass_core::{EntryIcon, FolderId, SecretId, SensitiveText};
+use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 use zeroize::Zeroizing;
 
 use crate::infrastructure::entry_icons;
@@ -252,6 +256,108 @@ impl kryptopass_bus::Vault for BusVault {
         };
         value.ok_or(VaultError::NotFound)
     }
+
+    fn accounts(&self, page: &Page) -> Result<Vec<FillAccount>, VaultError> {
+        let vault = open()?;
+        let items = listed(&vault)?;
+        let folders = folder_paths(&vault);
+        let logins = kryptopass_app::candidates(&vault).map_err(|_| VaultError::Unavailable)?;
+        let mut found = Vec::new();
+        for login in &logins {
+            let Some(meta) = items.iter().find(|meta| meta.id == login.id) else {
+                continue;
+            };
+            // The index only chooses what to open: it is not signed, and it
+            // knows hosts, not whole addresses.
+            let near = kryptopass_app::summary_of(&vault, meta)
+                .is_ok_and(|shown| shown.domains.iter().any(|host| page.may_match(host)));
+            if !near {
+                continue;
+            }
+            let credentials = match kryptopass_app::credentials(&vault, login) {
+                Ok(credentials) => credentials,
+                Err(error) => {
+                    tracing::warn!(phase = "fill", %error, "account not opened");
+                    continue;
+                }
+            };
+            let Some((closeness, saved)) = closest(page, &credentials) else {
+                continue;
+            };
+            found.push(FillAccount {
+                id: meta.id.0.to_string(),
+                title: meta.state.title.clone(),
+                user: credentials
+                    .username
+                    .as_ref()
+                    .map(|text| text.as_str().to_owned())
+                    .unwrap_or_default(),
+                folder: meta
+                    .state
+                    .folder
+                    .and_then(|id| folders.get(&id).cloned())
+                    .unwrap_or_default(),
+                address: saved_address(saved).unwrap_or_default(),
+                origin: saved_origin(saved).unwrap_or_default(),
+                closeness,
+            });
+        }
+        Ok(found)
+    }
+
+    fn fill_values(
+        &self,
+        id: &str,
+        page: &Page,
+        approved: &str,
+        closeness: Closeness,
+        fields: &[FillField],
+    ) -> Result<FillValues, VaultError> {
+        let id = parse_id(id)?;
+        let vault = open()?;
+        let login = kryptopass_app::candidates(&vault)
+            .map_err(|_| VaultError::Unavailable)?
+            .into_iter()
+            .find(|login| login.id == id)
+            .ok_or(VaultError::NotFound)?;
+        let credentials = kryptopass_app::credentials(&vault, &login).map_err(|error| {
+            tracing::warn!(phase = "fill", %error, "account not opened");
+            VaultError::Unavailable
+        })?;
+        let still_approved = credentials.urls.iter().any(|url| {
+            saved_origin(url.as_str()).as_deref() == Some(approved)
+                && page.compare(url.as_str()) >= Some(closeness)
+        });
+        if !still_approved {
+            tracing::warn!(
+                phase = "fill",
+                reason = "address_changed",
+                "values withheld"
+            );
+            return Err(VaultError::NotFound);
+        }
+        let plain = |text: SensitiveText| Zeroizing::new(text.as_str().to_owned());
+        let mut values = FillValues::default();
+        if fields.contains(&FillField::Username) {
+            values.username = credentials.username.map(plain);
+        }
+        if fields.contains(&FillField::Password) {
+            values.password = credentials.password.map(plain);
+        }
+        if fields.contains(&FillField::OneTimeCode) {
+            values.one_time_code = credentials.totp.and_then(|uri| totp_code(uri.as_str()));
+        }
+        Ok(values)
+    }
+}
+
+/// The saved address closest to the page.
+fn closest<'a>(page: &Page, credentials: &'a Credentials) -> Option<(Closeness, &'a str)> {
+    credentials
+        .urls
+        .iter()
+        .filter_map(|url| Some((page.compare(url.as_str())?, url.as_str())))
+        .max_by_key(|(closeness, _)| *closeness)
 }
 
 fn totp_code(uri: &str) -> Option<Zeroizing<String>> {

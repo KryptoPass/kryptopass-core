@@ -4,10 +4,14 @@
 //!   once; that choice is saved.
 //! - Level 3 (secrets): a grant for one item or for the whole program,
 //!   both forgotten when the vault locks.
+//! - Filling: a grant for one item in one site of one browser, also until the
+//!   vault locks. It never lets that browser use `Items`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use kryptopass_process::Identity;
 
 use crate::{Answer, Approval, CopyConfirmation, EntryGrant, Grants};
 
@@ -29,8 +33,24 @@ pub(crate) struct Policy {
     item_secrets: BTreeMap<(PathBuf, String), String>,
     /// How often each of KryptoPass's own programs asks before copying.
     confirmations: BTreeMap<PathBuf, CopyConfirmation>,
+    /// Logins a browser may fill again without asking.
+    fills: BTreeMap<FillGrant, String>,
+    /// `(browser, origin)` → the item filled last.
+    last_filled: BTreeMap<(PathBuf, String), String>,
     pub(crate) pending: BTreeMap<String, Pending>,
     next_id: u64,
+}
+
+/// One item, in one site, for one running browser: it ends when the browser
+/// closes. The value it maps to is the text
+/// the permissions settings show.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct FillGrant {
+    browser: PathBuf,
+    pid: u32,
+    start_time: u64,
+    origin: String,
+    item: String,
 }
 
 impl Policy {
@@ -98,6 +118,46 @@ impl Policy {
         true
     }
 
+    pub(crate) fn may_fill(&self, browser: &Identity, origin: &str, item: &str) -> bool {
+        self.fills.contains_key(&FillGrant {
+            browser: browser.exe.clone(),
+            pid: browser.pid,
+            start_time: browser.start_time,
+            origin: origin.to_owned(),
+            item: item.to_owned(),
+        })
+    }
+
+    pub(crate) fn allow_fill(
+        &mut self,
+        browser: &Identity,
+        origin: &str,
+        item: &str,
+        shown: String,
+    ) {
+        self.fills.insert(
+            FillGrant {
+                browser: browser.exe.clone(),
+                pid: browser.pid,
+                start_time: browser.start_time,
+                origin: origin.to_owned(),
+                item: item.to_owned(),
+            },
+            shown,
+        );
+    }
+
+    pub(crate) fn last_filled(&self, browser: &Path, origin: &str) -> Option<String> {
+        self.last_filled
+            .get(&(browser.to_path_buf(), origin.to_owned()))
+            .cloned()
+    }
+
+    pub(crate) fn set_last_filled(&mut self, browser: &Path, origin: &str, item: &str) {
+        self.last_filled
+            .insert((browser.to_path_buf(), origin.to_owned()), item.to_owned());
+    }
+
     pub(crate) fn grants(&self) -> Grants {
         let path = |value: &PathBuf| value.to_string_lossy().into_owned();
         Grants {
@@ -111,6 +171,11 @@ impl Policy {
                     item_id: item_id.clone(),
                     item: item.clone(),
                 })
+                .chain(self.fills.iter().map(|(grant, shown)| EntryGrant {
+                    program: path(&grant.browser),
+                    item_id: grant.item.clone(),
+                    item: shown.clone(),
+                }))
                 .collect(),
         }
     }
@@ -128,15 +193,21 @@ impl Policy {
     }
 
     pub(crate) fn revoke_entry(&mut self, program: &Path, item_id: &str) -> bool {
+        let fills = self.fills.len();
+        self.fills
+            .retain(|grant, _| grant.browser != program || grant.item != item_id);
         self.item_secrets
             .remove(&(program.to_path_buf(), item_id.to_owned()))
             .is_some()
+            || self.fills.len() != fills
     }
 
     /// On lock: secret grants end and every waiting approval is denied.
     pub(crate) fn lock(&mut self) {
         self.program_secrets.clear();
         self.item_secrets.clear();
+        self.fills.clear();
+        self.last_filled.clear();
         for (_, pending) in std::mem::take(&mut self.pending) {
             let _ = pending.reply.try_send(Answer::Deny);
         }

@@ -10,6 +10,7 @@
 //! approvals with [`Service::answer`].
 
 mod caller;
+mod fill;
 mod items;
 mod policy;
 
@@ -18,6 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use zeroize::Zeroizing;
+
+pub use fill::{FillAccount, FillField, FillNotice, FillValues};
+pub use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{DeserializeDict, SerializeDict, Type, as_value};
@@ -103,6 +107,15 @@ pub trait Host: Send + Sync + 'static {
     /// Seconds until the owner clears a copied value; 0 if it does not.
     /// Called from the bus thread.
     fn clipboard_seconds(&self) -> u32;
+    /// Asks the user which account to fill in `site`: its position, or `None`
+    /// if they dismiss the question. Blocks until then; called on a blocking
+    /// thread.
+    fn choose_account(&self, site: &str, accounts: &[FillAccount]) -> Option<usize>;
+    /// Tells the user why nothing was filled. May block; called on a blocking
+    /// thread.
+    fn fill_notice(&self, notice: FillNotice);
+    /// Takes down the questions of `choose_account` that are on screen.
+    fn close_questions(&self);
 }
 
 /// Read access to the open vault. Called on a blocking thread.
@@ -116,6 +129,19 @@ pub trait Vault: Send + Sync + 'static {
     /// One field of one item: `password`, `username` or `totp` (the current
     /// code).
     fn secret(&self, id: &str, field: &str) -> Result<Zeroizing<String>, VaultError>;
+    /// Logins whose signed content has an address that belongs to `page`.
+    fn accounts(&self, page: &Page) -> Result<Vec<FillAccount>, VaultError>;
+    /// The values of `fields` the item has. Opens the item and compares its
+    /// addresses again: `NotFound` unless it still has the `approved` one (as
+    /// [`saved_origin`] writes it) and it is as close as when it was chosen.
+    fn fill_values(
+        &self,
+        id: &str,
+        page: &Page,
+        approved: &str,
+        closeness: Closeness,
+        fields: &[FillField],
+    ) -> Result<FillValues, VaultError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,6 +347,11 @@ pub struct Config {
     pub own_programs: Vec<OwnProgram>,
     /// Where level-2 grants are kept between runs.
     pub grants_path: Option<PathBuf>,
+    /// The browser extension's native host: the only program that may use
+    /// `Fill`, and only when one of `browsers` started it.
+    pub fill_host: Option<PathBuf>,
+    /// Real executables of the supported browsers.
+    pub browsers: Vec<PathBuf>,
 }
 
 /// One trusted device, as `Devices.List` returns it (`a{sv}` per device, so
@@ -366,6 +397,7 @@ pub(crate) struct Shared {
     devices: Mutex<Vec<Device>>,
     policy: Mutex<policy::Policy>,
     connection: OnceLock<zbus::Connection>,
+    fill: fill::State,
 }
 
 impl Shared {
@@ -545,6 +577,8 @@ impl Service {
             trusted,
             own_programs,
             grants_path,
+            fill_host,
+            browsers,
         } = config;
         let shared = Arc::new(Shared {
             host,
@@ -554,6 +588,7 @@ impl Service {
             locked: AtomicBool::new(locked),
             devices: Mutex::new(Vec::new()),
             connection: OnceLock::new(),
+            fill: fill::State::new(fill_host, browsers),
         });
         let connection = zbus::blocking::connection::Builder::session()?
             .serve_at(
@@ -587,6 +622,12 @@ impl Service {
                     shared: shared.clone(),
                 },
             )?
+            .serve_at(
+                OBJECT_PATH,
+                fill::Fill {
+                    shared: shared.clone(),
+                },
+            )?
             .name(BUS_NAME)?
             .build()?;
         let _ = shared.connection.set(connection.inner().clone());
@@ -604,11 +645,16 @@ impl Service {
                 policy.lock();
                 had
             };
+            self.shared.fill.lock();
+            self.shared.host.close_questions();
             tracing::info!(phase = "bus", had_pending, "bus grants cleared on lock");
             self.shared.dispatch(Action::GrantsChanged);
             if had_pending {
                 zbus::block_on(self.shared.approvals_changed());
             }
+        }
+        if was_locked && !locked {
+            self.shared.fill.unlocked();
         }
         let result = (|| -> zbus::Result<bool> {
             let interface = self

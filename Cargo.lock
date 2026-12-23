@@ -1877,6 +1877,7 @@ dependencies = [
  "kp-peers",
  "kp-process",
  "kp-search",
+ "kp-sites",
  "kp-store",
  "libc",
  "reqwest",
@@ -1899,11 +1900,14 @@ dependencies = [
  "async-channel",
  "async-io",
  "blocking",
+ "event-listener",
  "futures-lite",
  "kp-process",
+ "kp-sites",
  "serde",
  "serde_json",
  "tracing",
+ "uuid",
  "zbus 5.19.0",
  "zeroize",
 ]
@@ -2103,6 +2107,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kp-notify"
+version = "0.1.0"
+dependencies = [
+ "async-io",
+ "futures-lite",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "kp-openpgp"
 version = "0.1.0"
 dependencies = [
@@ -2202,6 +2215,14 @@ dependencies = [
  "deunicode",
  "kp-memsec",
  "zeroize",
+]
+
+[[package]]
+name = "kp-sites"
+version = "0.1.0"
+dependencies = [
+ "psl",
+ "url",
 ]
 
 [[package]]
@@ -3035,6 +3056,21 @@ name = "protoc-bin-vendored-win32"
 version = "3.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "263a3f48f01e7309e857138bd47f785585b4a005e8e56c6d2824ce91195999c3"
+
+[[package]]
+name = "psl"
+version = "2.1.283"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2340eed5346825622847452b39d0ed75c708776208659031cae68884585eabff"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "ptr_meta"

@@ -1,0 +1,19 @@
+[package]
+name = "kp-sites"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Which saved addresses belong to the page that asks for a login"
+
+[lib]
+name = "kryptopass_sites"
+
+[dependencies]
+# The Public Suffix List, compiled in.
+psl = "2"
+url = "2"
+
+[lints]
+workspace = true

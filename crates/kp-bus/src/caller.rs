@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use kryptopass_process::{Identity, Procfs, effective_uid, identify, is_still};
+use kryptopass_process::{
+    Identity, ProcSource, Procfs, effective_uid, identify, is_still, status_ppid,
+};
 use zbus::message::Header;
 use zbus::names::{BusName, OwnedUniqueName};
 
@@ -47,6 +49,13 @@ impl Caller {
 
     pub(crate) fn pid(&self) -> u32 {
         self.identity.pid
+    }
+
+    /// The process that started the caller, if it belongs to the same user.
+    pub(crate) fn parent(&self) -> Option<Identity> {
+        let status = Procfs.read_status(self.identity.pid).ok()?;
+        let parent = identify(&Procfs, status_ppid(&status)?)?;
+        (parent.uid == self.identity.uid && is_still(&Procfs, &self.identity)).then_some(parent)
     }
 
     /// Before handing anything over: the same connection still belongs to the

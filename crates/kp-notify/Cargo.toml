@@ -1,0 +1,19 @@
+[package]
+name = "kp-notify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Desktop notifications whose buttons answer a question"
+
+[lib]
+name = "kryptopass_notify"
+
+[dependencies]
+async-io = "2"
+futures-lite = "2"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[lints]
+workspace = true
