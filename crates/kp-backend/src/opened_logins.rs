@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use kryptopass_app::{AppVault, Candidate};
 use kryptopass_core::SensitiveText;
@@ -23,17 +23,24 @@ pub(crate) struct OpenedLogin {
     pub(crate) urls: Vec<SensitiveText>,
 }
 
-type Opened = HashMap<VersionId, Arc<OpenedLogin>>;
+#[derive(Default)]
+struct Opened {
+    /// Grows on every lock, so what was being opened before it is not kept.
+    session: u64,
+    logins: HashMap<VersionId, Arc<OpenedLogin>>,
+}
 
-static OPENED: Mutex<Option<Opened>> = Mutex::new(None);
+static OPENED: LazyLock<Mutex<Opened>> = LazyLock::new(Mutex::default);
 
-fn opened() -> MutexGuard<'static, Option<Opened>> {
+fn opened() -> MutexGuard<'static, Opened> {
     OPENED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// On lock, once the vault already counts as locked.
 pub(crate) fn forget() {
-    *opened() = None;
+    let mut opened = opened();
+    opened.session += 1;
+    opened.logins.clear();
 }
 
 /// Each login in the same order; `None` if it could not be opened.
@@ -41,18 +48,19 @@ pub(crate) fn open_all(
     vault: &AppVault,
     logins: &[(&ItemMeta, &Candidate)],
 ) -> Vec<Option<Arc<OpenedLogin>>> {
-    let mut found: Vec<Option<Arc<OpenedLogin>>> = {
+    let (session, mut found): (u64, Vec<Option<Arc<OpenedLogin>>>) = {
         let opened = opened();
-        logins
+        let known = logins
             .iter()
-            .map(|(meta, _)| opened.as_ref()?.get(&meta.head).cloned())
-            .collect()
+            .map(|(meta, _)| opened.logins.get(&meta.head).cloned())
+            .collect();
+        (opened.session, known)
     };
     let missing: Vec<usize> = (0..logins.len())
         .filter(|at| found[*at].is_none())
         .collect();
     if let [only] = missing[..] {
-        found[only] = open(vault, logins[only]);
+        found[only] = open(vault, logins[only], session);
         return found;
     }
     let next = AtomicUsize::new(0);
@@ -68,7 +76,7 @@ pub(crate) fn open_all(
                         .ok()?;
                     let mut done = Vec::new();
                     while let Some(at) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        done.push((*at, open(&vault, logins[*at])));
+                        done.push((*at, open(&vault, logins[*at], session)));
                     }
                     Some(done)
                 })
@@ -86,7 +94,11 @@ pub(crate) fn open_all(
     found
 }
 
-fn open(vault: &AppVault, (meta, login): (&ItemMeta, &Candidate)) -> Option<Arc<OpenedLogin>> {
+fn open(
+    vault: &AppVault,
+    (meta, login): (&ItemMeta, &Candidate),
+    session: u64,
+) -> Option<Arc<OpenedLogin>> {
     let credentials = kryptopass_app::credentials(vault, login)
         .inspect_err(|error| tracing::warn!(phase = "fill", %error, "account not opened"))
         .ok()?;
@@ -96,10 +108,8 @@ fn open(vault: &AppVault, (meta, login): (&ItemMeta, &Candidate)) -> Option<Arc<
     });
     let mut opened = opened();
     // Checked while holding the entries: what a lock wipes does not return.
-    if search::is_unlocked() {
-        opened
-            .get_or_insert_default()
-            .insert(meta.head, Arc::clone(&login));
+    if opened.session == session && search::is_unlocked() {
+        opened.logins.insert(meta.head, Arc::clone(&login));
     }
     Some(login)
 }

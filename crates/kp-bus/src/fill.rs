@@ -167,6 +167,17 @@ impl State {
         self.tickets().clear();
     }
 
+    /// Ends the turn of whoever waits for the unlock.
+    pub(crate) fn unlock_dismissed(&self) {
+        self.next_turn(None);
+    }
+
+    /// Ends the logins of one browser with one item.
+    pub(crate) fn revoke(&self, program: &std::path::Path, item: &str) {
+        self.tickets()
+            .retain(|_, ticket| ticket.browser.exe != program || ticket.item != item);
+    }
+
     pub(crate) fn unlocked(&self) {
         self.changed.notify(usize::MAX);
     }
@@ -443,7 +454,7 @@ impl Fill {
         if !self.shared.is_locked() {
             return Ok(());
         }
-        self.shared.dispatch(Action::RequestUnlock);
+        self.shared.dispatch(Action::Unlock);
         let give_up = Instant::now() + UNLOCK_TIMEOUT;
         loop {
             let changed = self.shared.fill.changed.listen();
@@ -479,27 +490,26 @@ impl Fill {
         connection: &zbus::Connection,
         turn: u64,
     ) -> Result<Option<(String, zbus::zvariant::OwnedFd)>, Error> {
-        let allowed = {
+        let id = {
+            // Held while the ticket is issued: a permission revoked meanwhile
+            // takes this ticket with it.
             let policy = self.shared.policy();
-            policy
-                .last_filled(&client.browser.exe, page.origin())
-                .and_then(|item| {
-                    let approved = policy.allowed_fill(&client.browser, page.origin(), &item)?;
-                    Some((item, approved))
-                })
+            let Some(item) = policy.last_filled(&client.browser.exe, page.origin()) else {
+                return Ok(None);
+            };
+            let Some(approved) = policy.allowed_fill(&client.browser, page.origin(), &item) else {
+                return Ok(None);
+            };
+            self.shared.fill.issue(Ticket {
+                browser: client.browser.clone(),
+                page: page.clone(),
+                item,
+                approved,
+                closeness: Closeness::Exact,
+                until: Instant::now() + TICKET_LIFETIME,
+                given: Vec::new(),
+            })
         };
-        let Some((item, approved)) = allowed else {
-            return Ok(None);
-        };
-        let id = self.shared.fill.issue(Ticket {
-            browser: client.browser.clone(),
-            page: page.clone(),
-            item,
-            approved,
-            closeness: Closeness::Exact,
-            until: Instant::now() + TICKET_LIFETIME,
-            given: Vec::new(),
-        });
         match self
             .deliver(&id, page, fields, client, connection, Some(turn))
             .await

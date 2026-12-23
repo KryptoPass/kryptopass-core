@@ -54,7 +54,11 @@ pub enum Action {
     Configure,
     ShowDevices,
     Lock,
+    /// Show the unlock screen; the user starts it.
     RequestUnlock,
+    /// Ask for the passphrase now: the user has just made the gesture. The
+    /// owner reports a refusal with [`Service::unlock_dismissed`].
+    Unlock,
     /// XDG activation token the next window activation should use.
     ActivationToken(String),
     SyncNow(String),
@@ -77,6 +81,7 @@ impl Action {
             Action::ShowDevices => "showDevices",
             Action::Lock => "lock",
             Action::RequestUnlock => "requestUnlock",
+            Action::Unlock => "unlock",
             Action::ActivationToken(_) => "activationToken",
             Action::SyncNow(_) => "syncNow",
             Action::ApprovalsChanged => "approvalsChanged",
@@ -791,12 +796,22 @@ impl Service {
         removed
     }
 
-    /// Removes one program's permission for one entry.
+    /// The user did not unlock the vault: whoever waited for it stops.
+    pub fn unlock_dismissed(&self) {
+        self.shared.fill.unlock_dismissed();
+    }
+
+    /// Removes one program's permission for one entry, and ends the logins
+    /// it had in progress with it.
     pub fn revoke_entry(&self, program: &str, item_id: &str) -> bool {
         let removed = self
             .shared
             .policy()
             .revoke_entry(std::path::Path::new(program), item_id);
+        // After the permission, so no new login starts with it in between.
+        self.shared
+            .fill
+            .revoke(std::path::Path::new(program), item_id);
         if removed {
             self.shared.dispatch(Action::GrantsChanged);
         }

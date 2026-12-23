@@ -266,6 +266,8 @@ impl kryptopass_bus::Vault for BusVault {
         let near: Vec<(&ItemMeta, &Candidate)> = logins
             .iter()
             .filter_map(|login| Some((items.iter().find(|meta| meta.id == login.id)?, login)))
+            // Two readings of the list: both must be of the same version.
+            .filter(|(meta, login)| meta.revision == login.revision)
             .filter(|(meta, _)| {
                 // The index only chooses what to open: it is not signed, and
                 // it knows hosts, not whole addresses.
