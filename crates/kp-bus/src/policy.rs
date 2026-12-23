@@ -34,7 +34,7 @@ pub(crate) struct Policy {
     /// How often each of KryptoPass's own programs asks before copying.
     confirmations: BTreeMap<PathBuf, CopyConfirmation>,
     /// Logins a browser may fill again without asking.
-    fills: BTreeMap<FillGrant, String>,
+    fills: BTreeMap<FillGrant, AllowedFill>,
     /// `(browser, origin)` → the item filled last.
     last_filled: BTreeMap<(PathBuf, String), String>,
     pub(crate) pending: BTreeMap<String, Pending>,
@@ -42,8 +42,7 @@ pub(crate) struct Policy {
 }
 
 /// One item, in one site, for one running browser: it ends when the browser
-/// closes. The value it maps to is the text
-/// the permissions settings show.
+/// closes.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct FillGrant {
     browser: PathBuf,
@@ -51,6 +50,25 @@ struct FillGrant {
     start_time: u64,
     origin: String,
     item: String,
+}
+
+impl FillGrant {
+    fn new(browser: &Identity, origin: &str, item: &str) -> Self {
+        Self {
+            browser: browser.exe.clone(),
+            pid: browser.pid,
+            start_time: browser.start_time,
+            origin: origin.to_owned(),
+            item: item.to_owned(),
+        }
+    }
+}
+
+pub(crate) struct AllowedFill {
+    /// What the permissions settings show.
+    pub(crate) shown: String,
+    /// The saved address the user approved.
+    pub(crate) approved: String,
 }
 
 impl Policy {
@@ -118,14 +136,16 @@ impl Policy {
         true
     }
 
-    pub(crate) fn may_fill(&self, browser: &Identity, origin: &str, item: &str) -> bool {
-        self.fills.contains_key(&FillGrant {
-            browser: browser.exe.clone(),
-            pid: browser.pid,
-            start_time: browser.start_time,
-            origin: origin.to_owned(),
-            item: item.to_owned(),
-        })
+    /// The approved address, if this login may be filled without asking.
+    pub(crate) fn allowed_fill(
+        &self,
+        browser: &Identity,
+        origin: &str,
+        item: &str,
+    ) -> Option<String> {
+        self.fills
+            .get(&FillGrant::new(browser, origin, item))
+            .map(|allowed| allowed.approved.clone())
     }
 
     pub(crate) fn allow_fill(
@@ -133,18 +153,10 @@ impl Policy {
         browser: &Identity,
         origin: &str,
         item: &str,
-        shown: String,
+        allowed: AllowedFill,
     ) {
-        self.fills.insert(
-            FillGrant {
-                browser: browser.exe.clone(),
-                pid: browser.pid,
-                start_time: browser.start_time,
-                origin: origin.to_owned(),
-                item: item.to_owned(),
-            },
-            shown,
-        );
+        self.fills
+            .insert(FillGrant::new(browser, origin, item), allowed);
     }
 
     pub(crate) fn last_filled(&self, browser: &Path, origin: &str) -> Option<String> {
@@ -171,10 +183,10 @@ impl Policy {
                     item_id: item_id.clone(),
                     item: item.clone(),
                 })
-                .chain(self.fills.iter().map(|(grant, shown)| EntryGrant {
+                .chain(self.fills.iter().map(|(grant, allowed)| EntryGrant {
                     program: path(&grant.browser),
                     item_id: grant.item.clone(),
-                    item: shown.clone(),
+                    item: allowed.shown.clone(),
                 }))
                 .collect(),
         }

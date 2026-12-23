@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use kryptopass_app::{AppVault, Candidate, Credentials};
+use kryptopass_app::{AppVault, Candidate};
 use kryptopass_bus::{
     FillAccount, FillField, FillValues, ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item,
     SearchOptions, VaultError,
@@ -18,6 +18,7 @@ use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 use zeroize::Zeroizing;
 
 use crate::infrastructure::entry_icons;
+use crate::opened_logins;
 use crate::search::{self, SearchScope};
 use crate::vault_access;
 
@@ -262,47 +263,42 @@ impl kryptopass_bus::Vault for BusVault {
         let items = listed(&vault)?;
         let folders = folder_paths(&vault);
         let logins = kryptopass_app::candidates(&vault).map_err(|_| VaultError::Unavailable)?;
-        let mut found = Vec::new();
-        for login in &logins {
-            let Some(meta) = items.iter().find(|meta| meta.id == login.id) else {
-                continue;
-            };
-            // The index only chooses what to open: it is not signed, and it
-            // knows hosts, not whole addresses.
-            let near = kryptopass_app::summary_of(&vault, meta)
-                .is_ok_and(|shown| shown.domains.iter().any(|host| page.may_match(host)));
-            if !near {
-                continue;
-            }
-            let credentials = match kryptopass_app::credentials(&vault, login) {
-                Ok(credentials) => credentials,
-                Err(error) => {
-                    tracing::warn!(phase = "fill", %error, "account not opened");
-                    continue;
-                }
-            };
-            let Some((closeness, saved)) = closest(page, &credentials) else {
-                continue;
-            };
-            found.push(FillAccount {
-                id: meta.id.0.to_string(),
-                title: meta.state.title.clone(),
-                user: credentials
-                    .username
-                    .as_ref()
-                    .map(|text| text.as_str().to_owned())
-                    .unwrap_or_default(),
-                folder: meta
-                    .state
-                    .folder
-                    .and_then(|id| folders.get(&id).cloned())
-                    .unwrap_or_default(),
-                address: saved_address(saved).unwrap_or_default(),
-                origin: saved_origin(saved).unwrap_or_default(),
-                closeness,
-            });
-        }
-        Ok(found)
+        let near: Vec<(&ItemMeta, &Candidate)> = logins
+            .iter()
+            .filter_map(|login| Some((items.iter().find(|meta| meta.id == login.id)?, login)))
+            .filter(|(meta, _)| {
+                // The index only chooses what to open: it is not signed, and
+                // it knows hosts, not whole addresses.
+                kryptopass_app::summary_of(&vault, meta)
+                    .is_ok_and(|shown| shown.domains.iter().any(|host| page.may_match(host)))
+            })
+            .collect();
+        let opened = opened_logins::open_all(&vault, &near);
+        Ok(near
+            .iter()
+            .zip(opened)
+            .filter_map(|((meta, _), login)| {
+                let login = login?;
+                let (closeness, saved) = closest(page, &login.urls)?;
+                Some(FillAccount {
+                    id: meta.id.0.to_string(),
+                    title: meta.state.title.clone(),
+                    user: login
+                        .username
+                        .as_ref()
+                        .map(|text| text.as_str().to_owned())
+                        .unwrap_or_default(),
+                    folder: meta
+                        .state
+                        .folder
+                        .and_then(|id| folders.get(&id).cloned())
+                        .unwrap_or_default(),
+                    address: saved_address(saved).unwrap_or_default(),
+                    origin: saved_origin(saved).unwrap_or_default(),
+                    closeness,
+                })
+            })
+            .collect())
     }
 
     fn fill_values(
@@ -352,10 +348,8 @@ impl kryptopass_bus::Vault for BusVault {
 }
 
 /// The saved address closest to the page.
-fn closest<'a>(page: &Page, credentials: &'a Credentials) -> Option<(Closeness, &'a str)> {
-    credentials
-        .urls
-        .iter()
+fn closest<'a>(page: &Page, urls: &'a [SensitiveText]) -> Option<(Closeness, &'a str)> {
+    urls.iter()
         .filter_map(|url| Some((page.compare(url.as_str())?, url.as_str())))
         .max_by_key(|(closeness, _)| *closeness)
 }

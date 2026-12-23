@@ -155,7 +155,9 @@ impl VaultSearch {
                 }
             }
         }
-        if !locked {
+        if locked {
+            crate::opened_logins::forget();
+        } else {
             refresh_in_background("unlock");
         }
     }

@@ -22,7 +22,7 @@ use zbus::message::Header;
 use zeroize::Zeroizing;
 
 use crate::caller::Caller;
-use crate::policy::record_delivery;
+use crate::policy::{AllowedFill, record_delivery};
 use crate::{Action, Error, Shared, VaultError};
 
 /// How long a login lasts from the moment an account is chosen.
@@ -115,6 +115,8 @@ pub enum FillNotice {
     NoAccounts { site: String },
     /// The page has no sign-in field.
     NoFields,
+    /// The page has them, but the user already typed in them.
+    FilledFields,
     /// The browser does not let extensions into this page.
     BlockedPage,
 }
@@ -187,6 +189,13 @@ impl State {
         };
         self.changed.notify(usize::MAX);
         number
+    }
+
+    /// Starts a login; the ticket's name comes back.
+    fn issue(&self, ticket: Ticket) -> String {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.tickets().insert(id.clone(), ticket);
+        id
     }
 
     /// Ends the turn if `browser` is the one asking.
@@ -297,6 +306,14 @@ impl Fill {
         self.close_questions().await;
 
         self.wait_unlocked(turn).await?;
+        // The usual case, without opening every account of the site.
+        if gesture == Gesture::Login
+            && let Some(answer) = self
+                .fill_last(&page, &fields, &client, connection, turn)
+                .await?
+        {
+            return Ok(answer);
+        }
         let accounts = {
             let (vault, page) = (self.shared.vault.clone(), page.clone());
             blocking::unblock(move || vault.accounts(&page)).await?
@@ -321,19 +338,15 @@ impl Fill {
         self.shared.fill.check_turn(turn)?;
         let account = accounts.get(chosen).ok_or_else(cancelled)?;
 
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        self.shared.fill.tickets().insert(
-            id.clone(),
-            Ticket {
-                browser: client.browser.clone(),
-                page: page.clone(),
-                item: account.id.clone(),
-                approved: account.origin.clone(),
-                closeness: account.closeness,
-                until: Instant::now() + TICKET_LIFETIME,
-                given: Vec::new(),
-            },
-        );
+        let id = self.shared.fill.issue(Ticket {
+            browser: client.browser.clone(),
+            page: page.clone(),
+            item: account.id.clone(),
+            approved: account.origin.clone(),
+            closeness: account.closeness,
+            until: Instant::now() + TICKET_LIFETIME,
+            given: Vec::new(),
+        });
         let (values, any) = self
             .deliver(&id, &page, &fields, &client, connection, Some(turn))
             .await?;
@@ -347,7 +360,15 @@ impl Fill {
                 // the same domain must be chosen every time.
                 if account.closeness == Closeness::Exact && gesture != Gesture::Guess {
                     let shown = format!("{} · {}", account.title, page.address());
-                    policy.allow_fill(&client.browser, page.origin(), &account.id, shown);
+                    policy.allow_fill(
+                        &client.browser,
+                        page.origin(),
+                        &account.id,
+                        AllowedFill {
+                            shown,
+                            approved: account.origin.clone(),
+                        },
+                    );
                 }
             }
         }
@@ -388,8 +409,8 @@ impl Fill {
         Ok(())
     }
 
-    /// Tells the user why the gesture did nothing: `noFields` or
-    /// `blockedPage`.
+    /// Tells the user why the gesture did nothing: `noFields`,
+    /// `filledFields` or `blockedPage`.
     async fn notice(
         &self,
         reason: String,
@@ -399,6 +420,7 @@ impl Fill {
         self.shared.browser(connection, &header).await?;
         self.tell(match reason.as_str() {
             "noFields" => FillNotice::NoFields,
+            "filledFields" => FillNotice::FilledFields,
             "blockedPage" => FillNotice::BlockedPage,
             _ => return Err(Error::InvalidArgument("reason".into())),
         });
@@ -447,6 +469,54 @@ impl Fill {
         }
     }
 
+    /// The last account used here, if it may go in without asking. `None` if
+    /// there is none, or it changed since and the user must choose again.
+    async fn fill_last(
+        &self,
+        page: &Page,
+        fields: &[FillField],
+        client: &Client,
+        connection: &zbus::Connection,
+        turn: u64,
+    ) -> Result<Option<(String, zbus::zvariant::OwnedFd)>, Error> {
+        let allowed = {
+            let policy = self.shared.policy();
+            policy
+                .last_filled(&client.browser.exe, page.origin())
+                .and_then(|item| {
+                    let approved = policy.allowed_fill(&client.browser, page.origin(), &item)?;
+                    Some((item, approved))
+                })
+        };
+        let Some((item, approved)) = allowed else {
+            return Ok(None);
+        };
+        let id = self.shared.fill.issue(Ticket {
+            browser: client.browser.clone(),
+            page: page.clone(),
+            item,
+            approved,
+            closeness: Closeness::Exact,
+            until: Instant::now() + TICKET_LIFETIME,
+            given: Vec::new(),
+        });
+        match self
+            .deliver(&id, page, fields, client, connection, Some(turn))
+            .await
+        {
+            Ok((values, _)) => {
+                tracing::info!(phase = "fill", asks = false, "last account filled");
+                Ok(Some((id, values)))
+            }
+            Err(Error::NotFound(_)) => {
+                self.shared.fill.tickets().remove(&id);
+                self.shared.fill.check_turn(turn)?;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// The accounts in the order they were offered, and the chosen one.
     async fn choose(
         &self,
@@ -455,22 +525,10 @@ impl Fill {
         mut accounts: Vec<FillAccount>,
         gesture: Gesture,
     ) -> Result<(Vec<FillAccount>, usize), Error> {
-        let last = {
-            let policy = self.shared.policy();
-            let last = policy.last_filled(&browser.exe, page.origin());
-            // A permission is only for an exact address, and the last choice
-            // may have lost it since.
-            let silent = accounts.iter().position(|account| {
-                gesture == Gesture::Login
-                    && account.closeness == Closeness::Exact
-                    && last.as_deref() == Some(account.id.as_str())
-                    && policy.may_fill(browser, page.origin(), &account.id)
-            });
-            if let Some(position) = silent {
-                return Ok((accounts, position));
-            }
-            last
-        };
+        let last = self
+            .shared
+            .policy()
+            .last_filled(&browser.exe, page.origin());
         // Same site first, then by name. The last one used leads, except when
         // the user wants another.
         accounts.sort_by_cached_key(|account| {
