@@ -1,0 +1,18 @@
+[package]
+name = "kp-krunner-settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Preferences shared by the KRunner runner and the desktop application"
+publish = false
+
+[lib]
+name = "kryptopass_krunner_settings"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -2046,6 +2046,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kp-krunner-settings"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kp-lan"
 version = "0.1.0"
 dependencies = [
