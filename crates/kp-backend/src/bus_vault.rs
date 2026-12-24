@@ -18,7 +18,7 @@ use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 use zeroize::Zeroizing;
 
 use crate::infrastructure::entry_icons;
-use crate::opened_logins;
+use crate::opened_logins::{self, OpenedLogin};
 use crate::search::{self, SearchScope};
 use crate::vault_access;
 
@@ -282,25 +282,42 @@ impl kryptopass_bus::Vault for BusVault {
             .filter_map(|((meta, _), login)| {
                 let login = login?;
                 let (closeness, saved) = closest(page, &login.urls)?;
-                Some(FillAccount {
-                    id: meta.id.0.to_string(),
-                    title: meta.state.title.clone(),
-                    user: login
-                        .username
-                        .as_ref()
-                        .map(|text| text.as_str().to_owned())
-                        .unwrap_or_default(),
-                    folder: meta
-                        .state
-                        .folder
-                        .and_then(|id| folders.get(&id).cloned())
-                        .unwrap_or_default(),
-                    address: saved_address(saved).unwrap_or_default(),
-                    origin: saved_origin(saved).unwrap_or_default(),
-                    closeness,
-                })
+                Some(fill_account(
+                    meta,
+                    &login,
+                    &folders,
+                    Some(closeness),
+                    Some(saved),
+                ))
             })
             .collect())
+    }
+
+    fn account(&self, id: &str) -> Result<FillAccount, VaultError> {
+        let id = parse_id(id)?;
+        let vault = open()?;
+        let items = listed(&vault)?;
+        let meta = items
+            .iter()
+            .find(|meta| meta.id == id)
+            .ok_or(VaultError::NotFound)?;
+        let login = candidate(&vault, meta).ok_or(VaultError::NotFound)?;
+        let opened = opened_logins::open_all(&vault, &[(meta, &login)])
+            .pop()
+            .flatten()
+            .ok_or(VaultError::Unavailable)?;
+        let saved = opened
+            .urls
+            .iter()
+            .map(SensitiveText::as_str)
+            .find(|url| saved_origin(url).is_some());
+        Ok(fill_account(
+            meta,
+            &opened,
+            &folder_paths(&vault),
+            None,
+            saved,
+        ))
     }
 
     fn fill_values(
@@ -308,7 +325,7 @@ impl kryptopass_bus::Vault for BusVault {
         id: &str,
         page: &Page,
         approved: &str,
-        closeness: Closeness,
+        closeness: Option<Closeness>,
         fields: &[FillField],
     ) -> Result<FillValues, VaultError> {
         let id = parse_id(id)?;
@@ -322,10 +339,19 @@ impl kryptopass_bus::Vault for BusVault {
             tracing::warn!(phase = "fill", %error, "account not opened");
             VaultError::Unavailable
         })?;
-        let still_approved = credentials.urls.iter().any(|url| {
-            saved_origin(url.as_str()).as_deref() == Some(approved)
-                && page.compare(url.as_str()) >= Some(closeness)
-        });
+        let still_approved = if approved.is_empty() {
+            // Approved by hand and without an address, for any site.
+            closeness.is_none()
+                && credentials
+                    .urls
+                    .iter()
+                    .all(|url| saved_origin(url.as_str()).is_none())
+        } else {
+            credentials.urls.iter().any(|url| {
+                saved_origin(url.as_str()).as_deref() == Some(approved)
+                    && page.compare(url.as_str()) >= closeness
+            })
+        };
         if !still_approved {
             tracing::warn!(
                 phase = "fill",
@@ -346,6 +372,33 @@ impl kryptopass_bus::Vault for BusVault {
             values.one_time_code = credentials.totp.and_then(|uri| totp_code(uri.as_str()));
         }
         Ok(values)
+    }
+}
+
+/// `saved` is the address to show and to approve.
+fn fill_account(
+    meta: &ItemMeta,
+    login: &OpenedLogin,
+    folders: &HashMap<FolderId, String>,
+    closeness: Option<Closeness>,
+    saved: Option<&str>,
+) -> FillAccount {
+    FillAccount {
+        id: meta.id.0.to_string(),
+        title: meta.state.title.clone(),
+        user: login
+            .username
+            .as_ref()
+            .map(|text| text.as_str().to_owned())
+            .unwrap_or_default(),
+        folder: meta
+            .state
+            .folder
+            .and_then(|id| folders.get(&id).cloned())
+            .unwrap_or_default(),
+        address: saved.and_then(saved_address).unwrap_or_default(),
+        origin: saved.and_then(saved_origin).unwrap_or_default(),
+        closeness,
     }
 }
 

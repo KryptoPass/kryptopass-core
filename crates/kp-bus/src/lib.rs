@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use zeroize::Zeroizing;
 
-pub use fill::{FieldPlace, FillAccount, FillField, FillNotice, FillQuestion, FillValues};
+pub use fill::{
+    FieldPlace, FillAccount, FillChoice, FillField, FillNotice, FillQuestion, FillValues,
+};
 pub use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 
 use zbus::object_server::SignalEmitter;
@@ -113,9 +115,13 @@ pub trait Host: Send + Sync + 'static {
     /// Seconds until the owner clears a copied value; 0 if it does not.
     /// Called from the bus thread.
     fn clipboard_seconds(&self) -> u32;
-    /// Asks the user which account to fill: its position, or `None` if they
-    /// dismiss the question. Blocks until then; called on a blocking thread.
-    fn choose_account(&self, question: &FillQuestion) -> Option<usize>;
+    /// Asks the user which account to fill, `None` if they dismiss the
+    /// question. Without accounts they can still look for one of another site.
+    /// Blocks until then; called on a blocking thread.
+    fn choose_account(&self, question: &FillQuestion) -> Option<FillChoice>;
+    /// Asks whether to fill in the page the only account of the question,
+    /// which is of another site. Blocks like `choose_account`.
+    fn confirm_other(&self, question: &FillQuestion) -> bool;
     /// Tells the user why nothing was filled. May block; called on a blocking
     /// thread.
     fn fill_notice(&self, notice: FillNotice);
@@ -136,15 +142,18 @@ pub trait Vault: Send + Sync + 'static {
     fn secret(&self, id: &str, field: &str) -> Result<Zeroizing<String>, VaultError>;
     /// Logins whose signed content has an address that belongs to `page`.
     fn accounts(&self, page: &Page) -> Result<Vec<FillAccount>, VaultError>;
+    /// One login, from its signed content, whatever its site.
+    fn account(&self, id: &str) -> Result<FillAccount, VaultError>;
     /// The values of `fields` the item has. Opens the item and compares its
     /// addresses again: `NotFound` unless it still has the `approved` one (as
-    /// [`saved_origin`] writes it) and it is as close as when it was chosen.
+    /// [`saved_origin`] writes it) and it is as close as when it was chosen. Without
+    /// `closeness` the user approved an account of another site.
     fn fill_values(
         &self,
         id: &str,
         page: &Page,
         approved: &str,
-        closeness: Closeness,
+        closeness: Option<Closeness>,
         fields: &[FillField],
     ) -> Result<FillValues, VaultError>;
 }

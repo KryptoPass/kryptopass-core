@@ -127,7 +127,17 @@ pub struct FillAccount {
     pub address: String,
     /// The same address as [`crate::saved_origin`] writes it.
     pub origin: String,
-    pub closeness: Closeness,
+    /// `None` for an account of another site.
+    pub closeness: Option<Closeness>,
+}
+
+/// The user's answer to a [`FillQuestion`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FillChoice {
+    /// The position of one of its accounts.
+    Listed(usize),
+    /// The UUID of another item of the vault.
+    Other(String),
 }
 
 /// Values to write in the page. What the account lacks is `None`.
@@ -162,8 +172,6 @@ impl FillValues {
 /// Why nothing was filled, when the page cannot tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FillNotice {
-    /// The vault has no account for this site.
-    NoAccounts { site: String },
     /// The page has no sign-in field.
     NoFields,
     /// The page has them, but the user already typed in them.
@@ -198,7 +206,8 @@ struct Ticket {
     user: String,
     /// The saved address the user approved.
     approved: String,
-    closeness: Closeness,
+    /// `None` if the user approved an account of another site.
+    closeness: Option<Closeness>,
     until: Instant,
     given: Vec<FillField>,
 }
@@ -337,6 +346,14 @@ fn expired() -> Error {
     Error::NotFound("ticket".into())
 }
 
+/// What a `Start` knows when it has to ask.
+struct Asking {
+    gesture: Gesture,
+    shown: Option<ShownUser>,
+    place: Option<FieldPlace>,
+    turn: u64,
+}
+
 /// The native host that calls and the browser that started it.
 struct Client {
     caller: Caller,
@@ -405,25 +422,20 @@ impl Fill {
             asks = gesture != Gesture::Login,
             "fill requested"
         );
-        if accounts.is_empty() {
-            self.tell(FillNotice::NoAccounts {
-                site: page.address(),
-            });
-            return Err(Error::NotFound("accounts".into()));
-        }
-
-        let (accounts, chosen) = self
+        let account = self
             .choose(
                 &page,
                 &client.browser,
                 accounts,
-                gesture,
-                shown.as_ref(),
-                FieldPlace::read(&hints),
+                Asking {
+                    gesture,
+                    shown,
+                    place: FieldPlace::read(&hints),
+                    turn,
+                },
             )
             .await?;
         self.shared.fill.check_turn(turn)?;
-        let account = accounts.get(chosen).ok_or_else(cancelled)?;
 
         let id = self.shared.fill.issue(Ticket {
             browser: client.browser.clone(),
@@ -443,10 +455,13 @@ impl Fill {
             // Locking clears the policy after raising the flag: a permission
             // written here cannot outlive it.
             if any && !self.shared.is_locked() {
-                policy.set_last_filled(&client.browser.exe, page.origin(), &account.id);
+                // One of another site is for this time only.
+                if account.closeness.is_some() {
+                    policy.set_last_filled(&client.browser.exe, page.origin(), &account.id);
+                }
                 // A guess proves nothing about the form, and another host of
                 // the same domain must be chosen every time.
-                if account.closeness == Closeness::Exact && gesture != Gesture::Guess {
+                if account.closeness == Some(Closeness::Exact) && gesture != Gesture::Guess {
                     let shown = format!("{} · {}", account.title, page.address());
                     policy.allow_fill(
                         &client.browser,
@@ -601,7 +616,7 @@ impl Fill {
                 item: item.to_owned(),
                 user: allowed.user.clone(),
                 approved: allowed.approved.clone(),
-                closeness: Closeness::Exact,
+                closeness: Some(Closeness::Exact),
                 until: Instant::now() + TICKET_LIFETIME,
                 given: Vec::new(),
             })
@@ -623,16 +638,21 @@ impl Fill {
         }
     }
 
-    /// The accounts in the order they were offered, and the chosen one.
+    /// The account the user chooses, of this site or of another.
     async fn choose(
         &self,
         page: &Page,
         browser: &Identity,
         mut accounts: Vec<FillAccount>,
-        gesture: Gesture,
-        shown: Option<&ShownUser>,
-        place: Option<FieldPlace>,
-    ) -> Result<(Vec<FillAccount>, usize), Error> {
+        asking: Asking,
+    ) -> Result<FillAccount, Error> {
+        let Asking {
+            gesture,
+            shown,
+            place,
+            turn,
+        } = asking;
+        let shown = shown.as_ref();
         let last = self
             .shared
             .policy()
@@ -643,7 +663,7 @@ impl Fill {
         accounts.sort_by_cached_key(|account| {
             (
                 std::cmp::Reverse(likeness(account)),
-                account.closeness != Closeness::Exact,
+                account.closeness != Some(Closeness::Exact),
                 (last.as_deref() == Some(account.id.as_str())) == (gesture == Gesture::Change),
                 account.user.to_lowercase(),
                 account.title.to_lowercase(),
@@ -654,7 +674,7 @@ impl Fill {
         // the page itself shows that account.
         let first_is_likely = accounts.first().is_some_and(|account| match shown {
             Some(_) => likeness(account).is_some(),
-            None => account.closeness == Closeness::Exact,
+            None => account.closeness == Some(Closeness::Exact),
         });
         let host = self.shared.host.clone();
         let question = FillQuestion {
@@ -664,18 +684,48 @@ impl Fill {
             browser_pid: browser.pid,
             place,
         };
-        let (accounts, chosen) = blocking::unblock(move || {
-            let chosen = host.choose_account(&question);
-            (question.accounts, chosen)
+        let asked = Arc::clone(&host);
+        let (mut question, chosen) = blocking::unblock(move || {
+            let chosen = asked.choose_account(&question);
+            (question, chosen)
         })
         .await;
-        match chosen {
-            Some(chosen) => Ok((accounts, chosen)),
-            None => {
-                tracing::info!(phase = "fill", reason = "dismissed", "fill abandoned");
-                Err(cancelled())
+        let id = match chosen {
+            Some(FillChoice::Listed(at)) if at < question.accounts.len() => {
+                return Ok(question.accounts.swap_remove(at));
             }
+            Some(FillChoice::Other(id)) => id,
+            _ => {
+                tracing::info!(phase = "fill", reason = "dismissed", "fill abandoned");
+                return Err(cancelled());
+            }
+        };
+        if let Some(at) = question.accounts.iter().position(|known| known.id == id) {
+            return Ok(question.accounts.swap_remove(at));
         }
+        self.shared.fill.check_turn(turn)?;
+
+        // Read again from its signed content: the search uses the index.
+        let vault = self.shared.vault.clone();
+        let account = match blocking::unblock(move || vault.account(&id)).await {
+            Ok(account) => account,
+            Err(error) => {
+                self.close_questions().await;
+                return Err(error.into());
+            }
+        };
+        question.accounts = vec![account];
+        let (mut question, confirmed) = blocking::unblock(move || {
+            let confirmed = host.confirm_other(&question);
+            (question, confirmed)
+        })
+        .await;
+        tracing::info!(phase = "fill", confirmed, "account of another site");
+        question
+            .accounts
+            .pop()
+            .filter(|_| confirmed)
+            .ok_or_else(cancelled)
     }
 
     /// Checks everything again and writes the values to a pipe. The flag says
