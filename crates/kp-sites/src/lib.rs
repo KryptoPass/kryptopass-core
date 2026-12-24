@@ -8,7 +8,9 @@
 //!   which only protects it better; one saved without a scheme is HTTPS, or
 //!   either of them on this machine.
 //! - [`Closeness::Related`]: another host of the same registrable domain, or
-//!   another port. The user must see the saved address and choose, every time.
+//!   another port, or another domain of the few owners in [`OWNERS`] that sign
+//!   in through several. The user must see the saved address and choose, every
+//!   time.
 //! - Anything else does not match, and neither does plain HTTP outside this
 //!   machine.
 //!
@@ -62,7 +64,7 @@ impl Page {
     /// that know hosts and not whole addresses; [`Page::compare`] decides.
     pub fn may_match(&self, saved_host: &str) -> bool {
         Host::parse(saved_host)
-            .is_ok_and(|host| host == self.place.host || same_domain(&host, &self.place.host))
+            .is_ok_and(|host| host == self.place.host || same_owner(&host, &self.place.host))
     }
 
     /// How close an address saved by the user is, or `None` if it is another
@@ -75,7 +77,7 @@ impl Page {
             return None;
         }
         if saved.host != page.host {
-            return same_domain(&saved.host, &page.host).then_some(Closeness::Related);
+            return same_owner(&saved.host, &page.host).then_some(Closeness::Related);
         }
         let exact = if has_scheme {
             saved == *page || upgraded(&saved, page)
@@ -160,11 +162,27 @@ fn upgraded(saved: &Place, page: &Place) -> bool {
     !saved.secure && page.secure && saved.usual_port() && page.usual_port()
 }
 
-fn same_domain(one: &Host<String>, other: &Host<String>) -> bool {
+/// Domains of one owner that share its accounts and send the user from one to
+/// another to sign in. Every domain here can ask for the passwords of the rest,
+/// so it holds only sign-in domains that the owner documents as its own.
+const OWNERS: &[&[&str]] = &[&[
+    "microsoftonline.com",
+    "live.com",
+    "microsoft.com",
+    "office.com",
+]];
+
+fn same_owner(one: &Host<String>, other: &Host<String>) -> bool {
     let (Host::Domain(one), Host::Domain(other)) = (one, other) else {
         return false;
     };
-    registrable(one).is_some_and(|domain| registrable(other) == Some(domain))
+    let (Some(one), Some(other)) = (registrable(one), registrable(other)) else {
+        return false;
+    };
+    one == other
+        || OWNERS
+            .iter()
+            .any(|domains| domains.contains(&one) && domains.contains(&other))
 }
 
 /// `None` for a public suffix itself and for names outside the list, such as

@@ -69,6 +69,8 @@ pub(crate) struct AllowedFill {
     pub(crate) shown: String,
     /// The saved address the user approved.
     pub(crate) approved: String,
+    /// The account's user; empty if none.
+    pub(crate) user: String,
 }
 
 impl Policy {
@@ -136,16 +138,16 @@ impl Policy {
         true
     }
 
-    /// The approved address, if this login may be filled without asking.
-    pub(crate) fn allowed_fill(
-        &self,
-        browser: &Identity,
-        origin: &str,
-        item: &str,
-    ) -> Option<String> {
-        self.fills
-            .get(&FillGrant::new(browser, origin, item))
-            .map(|allowed| allowed.approved.clone())
+    /// What this browser may fill in a site without asking, by item.
+    pub(crate) fn allowed_fills<'a>(
+        &'a self,
+        browser: &'a Identity,
+        origin: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a AllowedFill)> {
+        self.fills.iter().filter_map(move |(grant, allowed)| {
+            (*grant == FillGrant::new(browser, origin, &grant.item))
+                .then_some((grant.item.as_str(), allowed))
+        })
     }
 
     pub(crate) fn allow_fill(

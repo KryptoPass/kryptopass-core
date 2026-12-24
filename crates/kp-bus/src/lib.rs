@@ -13,6 +13,7 @@ mod caller;
 mod fill;
 mod items;
 mod policy;
+mod shown_user;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

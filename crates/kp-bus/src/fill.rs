@@ -19,10 +19,12 @@ use kryptopass_process::{Identity, Procfs, is_still};
 use kryptopass_sites::{Closeness, Page};
 use serde::Serialize;
 use zbus::message::Header;
+use zbus::zvariant::OwnedValue;
 use zeroize::Zeroizing;
 
 use crate::caller::Caller;
 use crate::policy::{AllowedFill, record_delivery};
+use crate::shown_user::{Resemblance, ShownUser};
 use crate::{Action, Error, Shared, VaultError};
 
 /// How long a login lasts from the moment an account is chosen.
@@ -57,6 +59,8 @@ pub struct FillQuestion {
     /// Host of the page, as the browser reports it.
     pub site: String,
     pub accounts: Vec<FillAccount>,
+    /// The first account is the likely one, to be already selected.
+    pub first_is_likely: bool,
     /// The browser that asks.
     pub browser_pid: u32,
     pub place: Option<FieldPlace>,
@@ -76,8 +80,11 @@ pub struct FieldPlace {
 
 impl FieldPlace {
     /// `None` unless the fields are inside the view.
-    fn read(sides: &HashMap<String, f64>) -> Option<Self> {
-        let side = |name: &str| sides.get(name).copied().filter(|side| side.is_finite());
+    fn read(hints: &HashMap<String, OwnedValue>) -> Option<Self> {
+        let side = |name: &str| {
+            let side = f64::try_from(hints.get(name)?).ok()?;
+            side.is_finite().then_some(side)
+        };
         let place = Self {
             x: side("x")?,
             y: side("y")?,
@@ -187,6 +194,8 @@ struct Ticket {
     browser: Identity,
     page: Page,
     item: String,
+    /// The account's user; empty if none.
+    user: String,
     /// The saved address the user approved.
     approved: String,
     closeness: Closeness,
@@ -251,6 +260,14 @@ impl State {
         let id = uuid::Uuid::new_v4().simple().to_string();
         self.tickets().insert(id.clone(), ticket);
         id
+    }
+
+    /// Whether a login is of the user the page shows. An account without a
+    /// user cannot tell.
+    fn may_be(&self, id: &str, shown: &ShownUser) -> bool {
+        self.tickets()
+            .get(id)
+            .is_none_or(|ticket| ticket.user.is_empty() || shown.resembles(&ticket.user).is_some())
     }
 
     /// Ends the turn if `browser` is the one asking.
@@ -335,14 +352,15 @@ impl Fill {
     /// Level 3: finds the account for `origin`, asking if needed, and returns
     /// a ticket for the rest of the login and the values, as JSON in a pipe.
     /// With the vault locked it first waits for the user to unlock it.
-    /// `gesture` is `login`, `change` or `guess`; `place` says where the
-    /// fields are, see [`FieldPlace`], or is empty.
+    /// `gesture` is `login`, `change` or `guess`. `hints` is what the page
+    /// says, never trusted with more than its name: where the fields are, see
+    /// [`FieldPlace`], and `user`, whom it already shows signing in.
     async fn start(
         &self,
         origin: String,
         fields: Vec<String>,
         gesture: String,
-        place: HashMap<String, f64>,
+        hints: HashMap<String, OwnedValue>,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<(String, zbus::zvariant::OwnedFd), Error> {
@@ -358,6 +376,10 @@ impl Fill {
         if gesture == Gesture::Guess && fields != [FillField::Username] {
             return Err(Error::InvalidArgument("fields".into()));
         }
+        let shown = hints
+            .get("user")
+            .and_then(|user| <&str>::try_from(user).ok())
+            .and_then(ShownUser::read);
         let client = self.shared.browser(connection, &header).await?;
         let turn = self.shared.fill.next_turn(Some(client.browser.clone()));
         self.close_questions().await;
@@ -366,7 +388,7 @@ impl Fill {
         // The usual case, without opening every account of the site.
         if gesture == Gesture::Login
             && let Some(answer) = self
-                .fill_last(&page, &fields, &client, connection, turn)
+                .fill_known(&page, &fields, shown.as_ref(), &client, connection, turn)
                 .await?
         {
             return Ok(answer);
@@ -379,6 +401,7 @@ impl Fill {
         tracing::info!(
             phase = "fill",
             accounts = accounts.len(),
+            user_shown = shown.is_some(),
             asks = gesture != Gesture::Login,
             "fill requested"
         );
@@ -395,7 +418,8 @@ impl Fill {
                 &client.browser,
                 accounts,
                 gesture,
-                FieldPlace::read(&place),
+                shown.as_ref(),
+                FieldPlace::read(&hints),
             )
             .await?;
         self.shared.fill.check_turn(turn)?;
@@ -405,6 +429,7 @@ impl Fill {
             browser: client.browser.clone(),
             page: page.clone(),
             item: account.id.clone(),
+            user: account.user.clone(),
             approved: account.origin.clone(),
             closeness: account.closeness,
             until: Instant::now() + TICKET_LIFETIME,
@@ -430,6 +455,7 @@ impl Fill {
                         AllowedFill {
                             shown,
                             approved: account.origin.clone(),
+                            user: account.user.clone(),
                         },
                     );
                 }
@@ -440,19 +466,28 @@ impl Fill {
     }
 
     /// Level 3: more fields of the same login. Never asks: an expired or used
-    /// ticket needs a new gesture.
+    /// ticket needs a new gesture, and so does a page that now shows another
+    /// user.
     #[zbus(name = "Continue")]
     async fn resume(
         &self,
         ticket: String,
         origin: String,
         fields: Vec<String>,
+        shown: String,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<zbus::zvariant::OwnedFd, Error> {
         let page = read_page(&origin)?;
         let fields = read_fields(&fields)?;
         let client = self.shared.browser(connection, &header).await?;
+        if let Some(shown) = ShownUser::read(&shown)
+            && !self.shared.fill.may_be(&ticket, &shown)
+        {
+            tracing::info!(phase = "fill", reason = "other_user", "login ended");
+            self.shared.fill.tickets().remove(&ticket);
+            return Err(expired());
+        }
         self.deliver(&ticket, &page, &fields, &client, connection, None)
             .await
             .map(|(values, _)| values)
@@ -532,12 +567,14 @@ impl Fill {
         }
     }
 
-    /// The last account used here, if it may go in without asking. `None` if
-    /// there is none, or it changed since and the user must choose again.
-    async fn fill_last(
+    /// Fills without asking the account of the user the page shows or, if it
+    /// shows nobody, the last one used here. `None` if that one has no
+    /// permission, or it changed since: the user must choose.
+    async fn fill_known(
         &self,
         page: &Page,
         fields: &[FillField],
+        shown: Option<&ShownUser>,
         client: &Client,
         connection: &zbus::Connection,
         turn: u64,
@@ -546,17 +583,24 @@ impl Fill {
             // Held while the ticket is issued: a permission revoked meanwhile
             // takes this ticket with it.
             let policy = self.shared.policy();
-            let Some(item) = policy.last_filled(&client.browser.exe, page.origin()) else {
-                return Ok(None);
-            };
-            let Some(approved) = policy.allowed_fill(&client.browser, page.origin(), &item) else {
+            let last = policy.last_filled(&client.browser.exe, page.origin());
+            let is_last = |item: &str| last.as_deref() == Some(item);
+            let known = policy
+                .allowed_fills(&client.browser, page.origin())
+                .filter(|(item, allowed)| match shown {
+                    Some(user) => user.resembles(&allowed.user) == Some(Resemblance::Same),
+                    None => is_last(item),
+                })
+                .max_by_key(|(item, _)| is_last(item));
+            let Some((item, allowed)) = known else {
                 return Ok(None);
             };
             self.shared.fill.issue(Ticket {
                 browser: client.browser.clone(),
                 page: page.clone(),
-                item,
-                approved,
+                item: item.to_owned(),
+                user: allowed.user.clone(),
+                approved: allowed.approved.clone(),
                 closeness: Closeness::Exact,
                 until: Instant::now() + TICKET_LIFETIME,
                 given: Vec::new(),
@@ -567,7 +611,7 @@ impl Fill {
             .await
         {
             Ok((values, _)) => {
-                tracing::info!(phase = "fill", asks = false, "last account filled");
+                tracing::info!(phase = "fill", asks = false, "known account filled");
                 Ok(Some((id, values)))
             }
             Err(Error::NotFound(_)) => {
@@ -586,16 +630,19 @@ impl Fill {
         browser: &Identity,
         mut accounts: Vec<FillAccount>,
         gesture: Gesture,
+        shown: Option<&ShownUser>,
         place: Option<FieldPlace>,
     ) -> Result<(Vec<FillAccount>, usize), Error> {
         let last = self
             .shared
             .policy()
             .last_filled(&browser.exe, page.origin());
-        // Same site first, then by name. The last one used leads, except when
-        // the user wants another.
+        // Whoever the page shows leads. Then the same site and, in it, the last
+        // one used, except when the user wants another; then by name.
+        let likeness = |account: &FillAccount| shown.and_then(|user| user.resembles(&account.user));
         accounts.sort_by_cached_key(|account| {
             (
+                std::cmp::Reverse(likeness(account)),
                 account.closeness != Closeness::Exact,
                 (last.as_deref() == Some(account.id.as_str())) == (gesture == Gesture::Change),
                 account.user.to_lowercase(),
@@ -603,10 +650,17 @@ impl Fill {
                 account.id.clone(),
             )
         });
+        // Another address of the same owner is never chosen for the user, unless
+        // the page itself shows that account.
+        let first_is_likely = accounts.first().is_some_and(|account| match shown {
+            Some(_) => likeness(account).is_some(),
+            None => account.closeness == Closeness::Exact,
+        });
         let host = self.shared.host.clone();
         let question = FillQuestion {
             site: page.address(),
             accounts,
+            first_is_likely,
             browser_pid: browser.pid,
             place,
         };
