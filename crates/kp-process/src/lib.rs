@@ -45,6 +45,18 @@ pub fn effective_uid() -> u32 {
 pub trait ProcSource {
     fn read_status(&self, pid: u32) -> io::Result<String>;
     fn read_exe(&self, pid: u32) -> io::Result<PathBuf>;
+    /// Whether the file `pid` executes is the one this process finds at `path`.
+    fn executes_file_at(&self, _pid: u32, _path: &Path) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Whether the file `pid` executes no longer has any name on disk.
+    fn executes_removed_file(&self, _pid: u32) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Whether `pid` sees the same mounts as this process.
+    fn shares_mounts(&self, _pid: u32) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn read_comm(&self, pid: u32) -> io::Result<String>;
     fn read_cwd(&self, pid: u32) -> io::Result<PathBuf>;
     fn read_cmdline(&self, pid: u32) -> io::Result<Vec<u8>>;
@@ -83,6 +95,22 @@ impl ProcSource for Procfs {
 
     fn read_exe(&self, pid: u32) -> io::Result<PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/exe"))
+    }
+
+    fn executes_file_at(&self, pid: u32, path: &Path) -> io::Result<bool> {
+        // The kernel resolves this link to the file itself, not to its path.
+        same_file(Path::new(&format!("/proc/{pid}/exe")), path)
+    }
+
+    fn executes_removed_file(&self, pid: u32) -> io::Result<bool> {
+        Ok(rustix::fs::stat(format!("/proc/{pid}/exe"))?.st_nlink == 0)
+    }
+
+    fn shares_mounts(&self, pid: u32) -> io::Result<bool> {
+        same_file(
+            Path::new(&format!("/proc/{pid}/ns/mnt")),
+            Path::new("/proc/self/ns/mnt"),
+        )
     }
 
     fn read_comm(&self, pid: u32) -> io::Result<String> {
@@ -126,6 +154,11 @@ impl ProcSource for Procfs {
         let bytes = read_bounded(&format!("/proc/{pid}/root/.flatpak-info"), MAX_STATUS_BYTES)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
+}
+
+fn same_file(one: &Path, other: &Path) -> io::Result<bool> {
+    let (one, other) = (rustix::fs::stat(one)?, rustix::fs::stat(other)?);
+    Ok((one.st_dev, one.st_ino) == (other.st_dev, other.st_ino))
 }
 
 fn status_field(status: &str, key: &str) -> Option<u32> {
@@ -281,6 +314,24 @@ pub fn is_still<S: ProcSource>(source: &S, identity: &Identity) -> bool {
         .and_then(|status| status_uid(&status))
         == Some(identity.uid)
         && source.read_start_time(identity.pid).ok() == Some(identity.start_time)
+}
+
+/// Whether `identity.exe` is true. The path alone proves nothing: without any
+/// privilege, a process can mount its own file over another program's path in a
+/// mount namespace of its own, and `/proc` shows that path.
+///
+/// A program replaced on disk while it runs, as an upgrade does, no longer has a
+/// file to compare; its path counts only if it sees the same mounts as we do.
+/// The `(deleted)` mark is not enough: a file can be named like that.
+pub fn runs_what_it_shows<S: ProcSource>(source: &S, identity: &Identity) -> bool {
+    if source
+        .executes_file_at(identity.pid, &identity.exe)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    source.executes_removed_file(identity.pid).unwrap_or(false)
+        && source.shares_mounts(identity.pid).unwrap_or(false)
 }
 
 /// Whether the process runs as this user and its executable is exactly one of

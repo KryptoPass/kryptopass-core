@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use kryptopass_process::{
-    Identity, ProcSource, Procfs, effective_uid, identify, is_still, status_ppid,
+    Identity, ProcSource, Procfs, effective_uid, identify, is_still, runs_what_it_shows,
+    status_ppid,
 };
 use zbus::message::Header;
 use zbus::names::{BusName, OwnedUniqueName};
@@ -40,6 +41,10 @@ impl Caller {
             tracing::warn!(phase = "bus", pid, reason = "other_user", "caller refused");
             return Err(Error::Denied("caller".into()));
         }
+        if !runs_what_it_shows(&Procfs, &identity) {
+            tracing::warn!(phase = "bus", pid, reason = "false_path", program = %identity.exe.display(), "caller refused");
+            return Err(Error::Denied("caller".into()));
+        }
         Ok(Self { identity, sender })
     }
 
@@ -55,7 +60,10 @@ impl Caller {
     pub(crate) fn parent(&self) -> Option<Identity> {
         let status = Procfs.read_status(self.identity.pid).ok()?;
         let parent = identify(&Procfs, status_ppid(&status)?)?;
-        (parent.uid == self.identity.uid && is_still(&Procfs, &self.identity)).then_some(parent)
+        (parent.uid == self.identity.uid
+            && runs_what_it_shows(&Procfs, &parent)
+            && is_still(&Procfs, &self.identity))
+        .then_some(parent)
     }
 
     /// Before handing anything over: the same connection still belongs to the
