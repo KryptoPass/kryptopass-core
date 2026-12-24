@@ -1894,6 +1894,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kp-browsers"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "kp-bus"
 version = "0.1.0"
 dependencies = [
