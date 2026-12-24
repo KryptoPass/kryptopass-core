@@ -51,6 +51,50 @@ impl FillField {
     }
 }
 
+/// What the user has to choose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillQuestion {
+    /// Host of the page, as the browser reports it.
+    pub site: String,
+    pub accounts: Vec<FillAccount>,
+    /// The browser that asks.
+    pub browser_pid: u32,
+    pub place: Option<FieldPlace>,
+}
+
+/// The fields inside the browser's view, in screen pixels. Whoever writes the
+/// page decides it: a hint of where to show the question, never more.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FieldPlace {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub view_width: f64,
+    pub view_height: f64,
+}
+
+impl FieldPlace {
+    /// `None` unless the fields are inside the view.
+    fn read(sides: &HashMap<String, f64>) -> Option<Self> {
+        let side = |name: &str| sides.get(name).copied().filter(|side| side.is_finite());
+        let place = Self {
+            x: side("x")?,
+            y: side("y")?,
+            width: side("width")?,
+            height: side("height")?,
+            view_width: side("viewWidth")?,
+            view_height: side("viewHeight")?,
+        };
+        let fits = |start: f64, length: f64, view: f64| {
+            start >= 0.0 && length > 0.0 && view <= 100_000.0 && start + length <= view + 1.0
+        };
+        (fits(place.x, place.width, place.view_width)
+            && fits(place.y, place.height, place.view_height))
+        .then_some(place)
+    }
+}
+
 /// What the gesture means.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Gesture {
@@ -291,12 +335,14 @@ impl Fill {
     /// Level 3: finds the account for `origin`, asking if needed, and returns
     /// a ticket for the rest of the login and the values, as JSON in a pipe.
     /// With the vault locked it first waits for the user to unlock it.
-    /// `gesture` is `login`, `change` or `guess`.
+    /// `gesture` is `login`, `change` or `guess`; `place` says where the
+    /// fields are, see [`FieldPlace`], or is empty.
     async fn start(
         &self,
         origin: String,
         fields: Vec<String>,
         gesture: String,
+        place: HashMap<String, f64>,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<(String, zbus::zvariant::OwnedFd), Error> {
@@ -344,7 +390,13 @@ impl Fill {
         }
 
         let (accounts, chosen) = self
-            .choose(&page, &client.browser, accounts, gesture)
+            .choose(
+                &page,
+                &client.browser,
+                accounts,
+                gesture,
+                FieldPlace::read(&place),
+            )
             .await?;
         self.shared.fill.check_turn(turn)?;
         let account = accounts.get(chosen).ok_or_else(cancelled)?;
@@ -534,6 +586,7 @@ impl Fill {
         browser: &Identity,
         mut accounts: Vec<FillAccount>,
         gesture: Gesture,
+        place: Option<FieldPlace>,
     ) -> Result<(Vec<FillAccount>, usize), Error> {
         let last = self
             .shared
@@ -550,10 +603,16 @@ impl Fill {
                 account.id.clone(),
             )
         });
-        let (host, site) = (self.shared.host.clone(), page.address());
+        let host = self.shared.host.clone();
+        let question = FillQuestion {
+            site: page.address(),
+            accounts,
+            browser_pid: browser.pid,
+            place,
+        };
         let (accounts, chosen) = blocking::unblock(move || {
-            let chosen = host.choose_account(&site, &accounts);
-            (accounts, chosen)
+            let chosen = host.choose_account(&question);
+            (question.accounts, chosen)
         })
         .await;
         match chosen {

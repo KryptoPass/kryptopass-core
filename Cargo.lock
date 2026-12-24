@@ -2058,6 +2058,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kp-kwin"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "kp-lan"
 version = "0.1.0"
 dependencies = [

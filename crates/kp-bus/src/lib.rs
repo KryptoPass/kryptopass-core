@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use zeroize::Zeroizing;
 
-pub use fill::{FillAccount, FillField, FillNotice, FillValues};
+pub use fill::{FieldPlace, FillAccount, FillField, FillNotice, FillQuestion, FillValues};
 pub use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 
 use zbus::object_server::SignalEmitter;
@@ -112,10 +112,9 @@ pub trait Host: Send + Sync + 'static {
     /// Seconds until the owner clears a copied value; 0 if it does not.
     /// Called from the bus thread.
     fn clipboard_seconds(&self) -> u32;
-    /// Asks the user which account to fill in `site`: its position, or `None`
-    /// if they dismiss the question. Blocks until then; called on a blocking
-    /// thread.
-    fn choose_account(&self, site: &str, accounts: &[FillAccount]) -> Option<usize>;
+    /// Asks the user which account to fill: its position, or `None` if they
+    /// dismiss the question. Blocks until then; called on a blocking thread.
+    fn choose_account(&self, question: &FillQuestion) -> Option<usize>;
     /// Tells the user why nothing was filled. May block; called on a blocking
     /// thread.
     fn fill_notice(&self, notice: FillNotice);
