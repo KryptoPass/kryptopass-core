@@ -38,3 +38,35 @@ impl ShownUser {
         alias.then_some(Resemblance::Alias)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Resemblance::{Alias, Same};
+    use super::*;
+
+    #[test]
+    fn a_saved_user_is_the_shown_one_only_if_it_is_written_the_same() {
+        for (shown, saved, expected) in [
+            ("alex@example.org", "alex@example.org", Some(Same)),
+            (" Alex@Example.org ", "alex@example.org", Some(Same)),
+            ("alex@example.org", "alex", Some(Alias)),
+            ("alex", "alex@example.org", Some(Alias)),
+            ("alex@example.org", "alex@example.com", None),
+            ("alex@example.org", "alexa@example.org", None),
+            ("alex@example.org", "ale", None),
+            ("alex", "example.org", None),
+            ("alex@example.org", "", None),
+        ] {
+            let found = ShownUser::read(shown).and_then(|user| user.resembles(saved));
+            assert_eq!(found, expected, "{shown:?} with {saved:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_that_shows_nobody_gives_no_hint() {
+        let long = "a".repeat(MAX_BYTES + 1);
+        for text in ["", "   ", "alex\n@example.org", long.as_str()] {
+            assert!(ShownUser::read(text).is_none());
+        }
+    }
+}

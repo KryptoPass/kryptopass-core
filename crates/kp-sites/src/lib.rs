@@ -204,3 +204,8 @@ fn is_this_machine(host: &Host<String>) -> bool {
         Host::Ipv6(address) => address.is_loopback(),
     }
 }
+
+#[cfg(test)]
+#[path = "lib_tests.rs"]
+#[allow(clippy::panic)]
+mod tests;
