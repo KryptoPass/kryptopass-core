@@ -349,6 +349,8 @@ fn expired() -> Error {
 /// What a `Start` knows when it has to ask.
 struct Asking {
     gesture: Gesture,
+    /// Whether the username is among the fields, so `shown` was typed in it.
+    fills_user: bool,
     shown: Option<ShownUser>,
     place: Option<FieldPlace>,
     turn: u64,
@@ -429,6 +431,7 @@ impl Fill {
                 accounts,
                 Asking {
                     gesture,
+                    fills_user: fields.contains(&FillField::Username),
                     shown,
                     place: FieldPlace::read(&hints),
                     turn,
@@ -648,6 +651,7 @@ impl Fill {
     ) -> Result<FillAccount, Error> {
         let Asking {
             gesture,
+            fills_user,
             shown,
             place,
             turn,
@@ -657,6 +661,9 @@ impl Fill {
             .shared
             .policy()
             .last_filled(&browser.exe, page.origin());
+        // Repeated on what was just filled. If someone typed over it, the last
+        // one is as good as any.
+        let wants_another = gesture == Gesture::Change && shown.is_none();
         // Whoever the page shows leads. Then the same site and, in it, the last
         // one used, except when the user wants another; then by name.
         let likeness = |account: &FillAccount| shown.and_then(|user| user.resembles(&account.user));
@@ -664,7 +671,7 @@ impl Fill {
             (
                 std::cmp::Reverse(likeness(account)),
                 account.closeness != Some(Closeness::Exact),
-                (last.as_deref() == Some(account.id.as_str())) == (gesture == Gesture::Change),
+                (last.as_deref() == Some(account.id.as_str())) == wants_another,
                 account.user.to_lowercase(),
                 account.title.to_lowercase(),
                 account.id.clone(),
@@ -673,8 +680,10 @@ impl Fill {
         // Another address of the same owner is never chosen for the user, unless
         // the page itself shows that account.
         let first_is_likely = accounts.first().is_some_and(|account| match shown {
-            Some(_) => likeness(account).is_some(),
-            None => account.closeness == Some(Closeness::Exact),
+            Some(_) if likeness(account).is_some() => true,
+            // What was typed may be unfinished or wrong, and is replaced.
+            Some(_) if !fills_user => false,
+            _ => account.closeness == Some(Closeness::Exact),
         });
         let host = self.shared.host.clone();
         let question = FillQuestion {
