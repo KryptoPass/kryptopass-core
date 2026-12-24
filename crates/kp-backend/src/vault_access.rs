@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use kryptopass_app::{AppVault, VaultSession};
+use kryptopass_app::{AppVault, KeyringTrust, VaultSession};
 use kryptopass_core::vault::TemplateRegistry;
-use kryptopass_identity::DeviceIdentity;
+use kryptopass_identity::{DeviceId, DeviceIdentity};
 use kryptopass_openpgp::Keyring;
 use kryptopass_store::{OpenIndex, SqliteStore};
+use kryptopass_sync::{Fingerprint, Statements, SyncStore};
 
 use crate::storage::paths;
 
@@ -206,4 +207,106 @@ pub fn open_sync_store() -> Result<SqliteStore> {
     Ok(SqliteStore::open_existing(&path, identity()?)
         .context("could not open the vault store")?
         .with_index(index_of(&path)))
+}
+
+/// What the keyring says about the keys that certify devices. No key of
+/// another person is accepted yet: new items come only from the user's own.
+pub fn key_trust() -> KeyringTrust {
+    KeyringTrust::new(keyring(), Vec::new())
+}
+
+/// Certifies this device with each of `keys` that did not yet, asking for its
+/// passphrase.
+pub fn certify_this_device(keys: &[Fingerprint]) -> Result<()> {
+    let identity = identity()?;
+    let mut store = open_sync_store()?;
+    for key in keys {
+        kryptopass_app::certify_device(&keyring(), &mut store, &identity, key)?;
+    }
+    Ok(())
+}
+
+/// Takes back every certificate of `device` whose key is on this computer,
+/// asking for each passphrase. Returns how many.
+pub fn revoke_device(device: DeviceId) -> Result<usize> {
+    let mut store = open_sync_store()?;
+    let known = store.statements()?;
+    let trust = key_trust();
+    let keys = certified_keys(&known, device);
+    let mut revoked = 0;
+    for key in &keys {
+        if !trust.has_secret(key)? {
+            tracing::warn!("a certificate stays: its key is not on this computer");
+            continue;
+        }
+        kryptopass_app::revoke_device(&keyring(), &mut store, device, key)?;
+        revoked += 1;
+    }
+    anyhow::ensure!(
+        revoked > 0 || keys.is_empty(),
+        "no key that certified the device is on this computer"
+    );
+    Ok(revoked)
+}
+
+/// Whether the certificates of one device are in force.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeviceStanding {
+    /// Keys that certify it.
+    pub certified: Vec<Fingerprint>,
+    /// Keys that took their certificate back.
+    pub revoked: Vec<Fingerprint>,
+    /// Changes it brought that were not applied, for lack of proof or
+    /// permission.
+    pub set_aside: usize,
+}
+
+/// What Sync knows about this device and the paired ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncStanding {
+    pub local: DeviceStanding,
+    /// In the order they were asked for.
+    pub devices: Vec<DeviceStanding>,
+    /// Items other devices deleted that can still be restored.
+    pub recoverable: usize,
+}
+
+pub fn sync_standing(devices: &[DeviceId]) -> Result<SyncStanding> {
+    let store = open_sync_store()?;
+    let known = store.statements()?;
+    let standing = |device: DeviceId| -> Result<DeviceStanding> {
+        Ok(DeviceStanding {
+            certified: certified_keys(&known, device),
+            revoked: known
+                .revocations
+                .iter()
+                .filter(|revocation| revocation.device == device)
+                .map(|revocation| revocation.key.clone())
+                .collect(),
+            set_aside: store.set_aside_from(&device)?,
+        })
+    };
+    Ok(SyncStanding {
+        local: standing(identity()?.device_id())?,
+        devices: devices
+            .iter()
+            .map(|device| standing(*device))
+            .collect::<Result<_>>()?,
+        recoverable: store.recoverable_count()?,
+    })
+}
+
+fn certified_keys(known: &Statements, device: DeviceId) -> Vec<Fingerprint> {
+    known
+        .certificates
+        .iter()
+        .filter(|certificate| certificate.device.device_id == device)
+        .map(|certificate| certificate.key.clone())
+        .filter(|key| {
+            !known
+                .revocations
+                .iter()
+                .any(|revocation| revocation.device == device && revocation.key == *key)
+        })
+        .collect()
 }

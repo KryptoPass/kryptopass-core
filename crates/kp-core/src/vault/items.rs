@@ -67,7 +67,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         })
     }
 
-    fn try_create_item(&mut self, new: NewItem) -> Result<ItemMeta, VaultError> {
+    pub(super) fn try_create_item(&mut self, new: NewItem) -> Result<ItemMeta, VaultError> {
         let NewItem {
             folder,
             title,

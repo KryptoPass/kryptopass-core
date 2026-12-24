@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod actions;
+mod certification;
 mod draft;
 mod error;
 mod form;
@@ -24,6 +25,7 @@ mod summary;
 mod sync;
 
 pub use actions::{qr_payload, totp_code};
+pub use certification::{KeyringTrust, certify_device, revoke_device};
 pub use draft::{Draft, Origin};
 pub use error::AppError;
 pub use form::{Form, FormChoice, FormField, FormSection};

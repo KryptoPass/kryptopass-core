@@ -16,6 +16,7 @@ mod index;
 mod item;
 mod items;
 mod record;
+mod recovery;
 mod registry;
 mod settings;
 mod sharing;
@@ -36,13 +37,14 @@ pub use import::{ImportBatch, ImportFolder, ImportItem, ImportReceipt};
 pub use index::Reindex;
 pub use item::{IconChoice, Item, ItemEdit, NewItem, Recipients};
 pub use record::{Author, ItemMeta, ItemRecord, ItemState, ItemVersion, VersionId, VersionInfo};
+pub use recovery::DeletedElsewhere;
 pub use registry::TemplateRegistry;
 pub use settings::KeySettings;
 pub use state::{OpenedFolder, OpenedState, open_folder, open_state, seal_folder, seal_state};
 pub use store::{
     AppendItem, Base, Change, FolderContents, IndexDraft, IndexedFolder, IndexedVersion,
-    LinkChange, OpaqueItem, Parents, PutItem, SealedFolder, SealedRecord, SealedVersion, Store,
-    StoreError,
+    LinkChange, OpaqueItem, Parents, PutItem, Recoverable, SealedFolder, SealedRecord,
+    SealedVersion, Store, StoreError,
 };
 pub use summary::Summary;
 

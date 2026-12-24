@@ -21,8 +21,8 @@ pub mod trust;
 pub(crate) mod write;
 
 use kryptopass_core::vault::{
-    Change, IndexDraft, ItemMeta, ItemRecord, ItemVersion, KeySettings, OpaqueItem, SealedVersion,
-    Store, StoreError, Summary, VersionId, VersionInfo,
+    Change, IndexDraft, ItemMeta, ItemRecord, ItemVersion, KeySettings, OpaqueItem, Recoverable,
+    SealedVersion, Store, StoreError, Summary, VersionId, VersionInfo,
 };
 use kryptopass_core::{
     EntryIconAsset, Folder, FolderId, KeyFingerprint, RecipientSet, SecretId, SecretLink,
@@ -54,7 +54,10 @@ impl SqliteStore {
         self.connection
             .execute("VACUUM INTO ?1", [destination])
             .map_err(|_| anyhow::anyhow!("could not copy the store"))?;
-        Ok(())
+        // What another device deleted is only recoverable here, for a while.
+        Connection::open(destination)
+            .and_then(|copy| copy.execute_batch("DELETE FROM recoverable; VACUUM;"))
+            .map_err(|_| anyhow::anyhow!("could not finish the store copy"))
     }
 
     /// Runs a read in one transaction, so it sees a single consistent state.
@@ -202,6 +205,10 @@ impl Store for SqliteStore {
 
     fn opaque_items(&self) -> Result<Vec<OpaqueItem>, StoreError> {
         self.read(read::opaque_items)
+    }
+
+    fn recoverable(&self) -> Result<Vec<Recoverable>, StoreError> {
+        self.read(sync::recoverable)
     }
 
     fn commit(&mut self, change: Change) -> Result<(), StoreError> {

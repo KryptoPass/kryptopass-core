@@ -12,7 +12,7 @@ use kryptopass_core::{RecipientSet, SecretId};
 use kryptopass_identity::DeviceIdentity;
 use kryptopass_index::{ItemText, OpenIndex};
 use kryptopass_sync::{
-    Clock, Deletion, DeletionDraft, Digest, Fingerprint, RecordKind, Version, VersionDraft,
+    Clock, Deletion, DeletionDraft, Digest, Fingerprint, Parent, RecordKind, Version, VersionDraft,
     blob_hash,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -347,7 +347,7 @@ pub(crate) fn insert_signed(
         connection
             .execute(
                 "INSERT INTO version_parents(version_id, parent_id) VALUES (?1, ?2)",
-                params![id, text(id_from_bytes(*parent)?)],
+                params![id, text(id_from_bytes(parent.version_id)?)],
             )
             .sql()?;
     }
@@ -511,11 +511,7 @@ impl LocalVersion<'_> {
                 record_kind: RecordKind::Item,
                 record_id: id_bytes(self.item.0),
                 version_id: id_bytes(self.version.0),
-                parents: self
-                    .parents
-                    .iter()
-                    .map(|parent| id_bytes(parent.0))
-                    .collect(),
+                parents: signed_parents(connection, self.parents)?,
                 clock: Clock {
                     millis: self.clock.millis,
                     counter: self.clock.counter,
@@ -798,6 +794,99 @@ pub(crate) fn clocks_of(connection: &Connection, versions: &[VersionId]) -> Stor
             clock(millis, counter)
         })
         .collect()
+}
+
+/// Stored versions as a new one names them: by id and hash.
+pub(crate) fn signed_parents(
+    connection: &Connection,
+    versions: &[VersionId],
+) -> StoreResult<Vec<Parent>> {
+    versions
+        .iter()
+        .map(|version| {
+            let hash: Vec<u8> = connection
+                .query_row(
+                    "SELECT hash FROM versions WHERE id = ?1",
+                    [text(version.0)],
+                    |row| row.get(0),
+                )
+                .sql()?;
+            Ok(Parent {
+                version_id: id_bytes(version.0),
+                object_hash: hash.try_into().map_err(|_| corrupt("hash"))?,
+            })
+        })
+        .collect()
+}
+
+/// Signs again, as this device, a version another one wrote: a child with the
+/// same content. It arrives sealed, like a received one.
+pub(crate) fn endorse(
+    connection: &Connection,
+    identity: &DeviceIdentity,
+    version: Version,
+) -> StoreResult<()> {
+    let parent = version_id(&text(id_from_bytes(version.version_id)?))?;
+    let clock = Hlc::next(unix_millis(), clocks_of(connection, &[parent])?);
+    let signed = Version::sign(
+        VersionDraft {
+            record_kind: version.record_kind,
+            record_id: version.record_id,
+            version_id: id_bytes(VersionId::new().0),
+            parents: signed_parents(connection, &[parent])?,
+            clock: Clock {
+                millis: clock.millis,
+                counter: clock.counter,
+            },
+            recipients: version.recipients,
+            state: version.state,
+            content_hash: version.content_hash,
+            attachments: version.attachments,
+        },
+        identity,
+    )
+    .map_err(|_| StoreError::Rejected("version could not be signed"))?;
+    insert_signed(connection, &signed, [])?;
+    match signed.record_kind {
+        RecordKind::Item => refresh_item(
+            connection,
+            item_id(&text(id_from_bytes(signed.record_id)?))?,
+        ),
+        RecordKind::Folder => Ok(()),
+    }
+}
+
+/// Replaces another device's deletion mark with this device's own.
+pub(crate) fn endorse_deletion(
+    connection: &Connection,
+    identity: &DeviceIdentity,
+    deletion: Deletion,
+) -> StoreResult<()> {
+    let written = Hlc {
+        millis: deletion.clock.millis,
+        counter: deletion.clock.counter,
+    };
+    let clock = Hlc::next(unix_millis(), [written]);
+    let signed = Deletion::sign(
+        DeletionDraft {
+            record_kind: deletion.record_kind,
+            record_id: deletion.record_id,
+            clock: Clock {
+                millis: clock.millis,
+                counter: clock.counter,
+            },
+            recipients: deletion.recipients,
+        },
+        identity,
+    )
+    .map_err(|_| StoreError::Rejected("deletion mark could not be signed"))?;
+    connection
+        .execute(
+            "DELETE FROM deletions WHERE record_id = ?1",
+            [text(id_from_bytes(signed.record_id)?)],
+        )
+        .sql()?;
+    insert_deletion(connection, &signed)
 }
 
 fn millis_param(millis: u64) -> StoreResult<i64> {

@@ -20,6 +20,7 @@ kryptopass-generator = { package = "kp-generator", path = "../kp-generator" }
 kryptopass-search = { package = "kp-search", path = "../kp-search" }
 kryptopass-import = { package = "kp-import", path = "../kp-import" }
 kryptopass-identity = { package = "kp-identity", path = "../kp-identity" }
+kryptopass-sync = { package = "kp-sync", path = "../kp-sync" }
 kp-template = { path = "../kp-template" }
 anyhow = "1"
 serde_json = "1"
@@ -31,7 +32,6 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 rusqlite = { version = "0.41", default-features = false }
 tempfile = "3"
-kryptopass-sync = { package = "kp-sync", path = "../kp-sync" }
 
 [lints]
 workspace = true

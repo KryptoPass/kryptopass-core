@@ -2,11 +2,12 @@
 //! the blobs they need.
 
 use crate::model::{
-    Clock, Deletion, Digest, Fingerprint, Id, RecordKind, SYNC_MAX_ATTACHMENTS,
+    Clock, Deletion, Digest, Fingerprint, Parent, RecordKind, SYNC_MAX_ATTACHMENTS,
     SYNC_MAX_BATCH_BYTES, SYNC_MAX_BLOB_BYTES, SYNC_MAX_OBJECTS_PER_BATCH, SYNC_MAX_PARENTS,
     SYNC_MAX_RECIPIENTS, SyncError, Version,
 };
-use kryptopass_identity::DeviceId;
+use crate::trust::{Certificate, Revocation, Statements};
+use kryptopass_identity::{DeviceId, PublicIdentity};
 use kryptopass_protocol::proto;
 use prost::Message;
 
@@ -48,7 +49,14 @@ pub fn encode_batch(batch: &Batch) -> Result<Vec<u8>, SyncError> {
             record_kind: version.record_kind.as_wire(),
             record_id: version.record_id.to_vec(),
             version_id: version.version_id.to_vec(),
-            parents: version.parents.iter().map(|id| id.to_vec()).collect(),
+            parents: version
+                .parents
+                .iter()
+                .map(|parent| proto::SyncParent {
+                    version_id: parent.version_id.to_vec(),
+                    object_hash: parent.object_hash.to_vec(),
+                })
+                .collect(),
             author: version.author.as_bytes().to_vec(),
             clock_millis: version.clock.millis,
             clock_counter: version.clock.counter,
@@ -119,8 +127,13 @@ pub fn decode_batch(bytes: &[u8]) -> Result<Batch, SyncError> {
             parents: version
                 .parents
                 .iter()
-                .map(|id| fixed::<16>(id))
-                .collect::<Result<Vec<Id>, _>>()?,
+                .map(|parent| {
+                    Ok(Parent {
+                        version_id: fixed(&parent.version_id)?,
+                        object_hash: fixed(&parent.object_hash)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, SyncError>>()?,
             author: DeviceId::from_bytes(fixed(&version.author)?),
             clock: Clock {
                 millis: version.clock_millis,
@@ -146,6 +159,58 @@ pub fn decode_batch(bytes: &[u8]) -> Result<Batch, SyncError> {
     batch.blobs = wire.blobs;
     check_counts(&batch)?;
     Ok(batch)
+}
+
+pub(crate) fn encode_certificate(certificate: &Certificate) -> proto::DeviceCertificate {
+    proto::DeviceCertificate {
+        signing_public_key: certificate.device.signing_public_key.to_vec(),
+        static_public_key: certificate.device.static_public_key.to_vec(),
+        key: certificate.key.as_bytes().to_vec(),
+        created_at_millis: certificate.created_at_millis,
+        signature: certificate.signature.clone(),
+    }
+}
+
+pub(crate) fn encode_revocation(revocation: &Revocation) -> proto::DeviceRevocation {
+    proto::DeviceRevocation {
+        device_id: revocation.device.as_bytes().to_vec(),
+        key: revocation.key.as_bytes().to_vec(),
+        created_at_millis: revocation.created_at_millis,
+        signature: revocation.signature.clone(),
+    }
+}
+
+/// Checks fields only; the signatures are checked against the keyring.
+pub(crate) fn decode_statements(
+    certificates: Vec<proto::DeviceCertificate>,
+    revocations: Vec<proto::DeviceRevocation>,
+) -> Result<Statements, SyncError> {
+    let mut statements = Statements::default();
+    for certificate in certificates {
+        let certificate = Certificate {
+            device: PublicIdentity::new(
+                fixed(&certificate.signing_public_key)?,
+                fixed(&certificate.static_public_key)?,
+            )
+            .map_err(|_| SyncError::Decode)?,
+            key: Fingerprint::new(certificate.key).map_err(|_| SyncError::Decode)?,
+            created_at_millis: certificate.created_at_millis,
+            signature: certificate.signature,
+        };
+        certificate.validate().map_err(|_| SyncError::Decode)?;
+        statements.certificates.push(certificate);
+    }
+    for revocation in revocations {
+        let revocation = Revocation {
+            device: DeviceId::from_bytes(fixed(&revocation.device_id)?),
+            key: Fingerprint::new(revocation.key).map_err(|_| SyncError::Decode)?,
+            created_at_millis: revocation.created_at_millis,
+            signature: revocation.signature,
+        };
+        revocation.validate().map_err(|_| SyncError::Decode)?;
+        statements.revocations.push(revocation);
+    }
+    Ok(statements)
 }
 
 fn check_counts(batch: &Batch) -> Result<(), SyncError> {

@@ -10,7 +10,10 @@ mod links;
 mod settings;
 
 pub(crate) use folders::purge as purge_folder;
-pub(crate) use items::{belongs, insert_deletion, insert_signed, purge_record, refresh_item};
+pub(crate) use items::{
+    belongs, endorse, endorse_deletion, insert_deletion, insert_signed, purge_record, record_heads,
+    refresh_item,
+};
 
 use kryptopass_core::vault::{Change, StoreError};
 use kryptopass_core::{EntryIcon, EntryIconAsset, FolderId, SecretId};
@@ -69,6 +72,9 @@ pub(crate) fn commit(
         } => folders::append(&transaction, identity, index, folders, items, &links)?,
         Change::Index(versions) => items::index(&transaction, index, versions)?,
         Change::IndexFolders(versions) => folders::index(&transaction, index, versions)?,
+        Change::ForgetRecoverable(version) => {
+            crate::sync::forget_recoverable(&transaction, version)?;
+        }
         Change::SetDefaultRecipients(recipients) => {
             settings::set_default_recipients(&transaction, recipients.as_ref())?;
         }
@@ -105,6 +111,7 @@ fn change_kind(change: &Change) -> &'static str {
         Change::Append { .. } => "append",
         Change::Index(_) => "index",
         Change::IndexFolders(_) => "index_folders",
+        Change::ForgetRecoverable(_) => "forget_recoverable",
         Change::SetDefaultRecipients(_) => "set_default_recipients",
         Change::SetKeySettings(_) => "set_key_settings",
         Change::SaveIndex { .. } => "save_index",

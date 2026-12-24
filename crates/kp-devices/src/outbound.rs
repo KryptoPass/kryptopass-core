@@ -45,6 +45,9 @@ pub(crate) async fn send_sync_outbound_bounded<T: PeerTransport>(
         SyncOutbound::Hello(payload) => {
             send_control_bounded(session, proto::MessageType::SyncHello, &payload).await
         }
+        SyncOutbound::Trust(payload) => {
+            send_control_bounded(session, proto::MessageType::SyncTrust, &payload).await
+        }
         SyncOutbound::Manifest(payload) => {
             send_control_bounded(session, proto::MessageType::SyncManifest, &payload).await
         }

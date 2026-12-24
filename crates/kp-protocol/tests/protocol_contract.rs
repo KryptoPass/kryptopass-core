@@ -183,7 +183,7 @@ fn valid_messages() -> Vec<(proto::MessageType, Vec<u8>, Channel)> {
     let abort = proto::PairingAbort { code: 1 };
     let sync_hello = proto::SyncHello {
         device_id: bytes(32, 12),
-        known_object_count: 1,
+        certificates: vec![],
         keys: vec![bytes(20, 3)],
     };
     let manifest = proto::SyncManifest {
@@ -249,6 +249,15 @@ fn valid_messages() -> Vec<(proto::MessageType, Vec<u8>, Channel)> {
         (Type::SyncChunk, sync_chunk.encode_to_vec(), Channel::Data),
         (Type::SyncCommit, commit.encode_to_vec(), Channel::Control),
         (Type::SyncAck, ack.encode_to_vec(), Channel::Control),
+        (
+            Type::SyncTrust,
+            proto::SyncTrust {
+                last_page: true,
+                ..proto::SyncTrust::default()
+            }
+            .encode_to_vec(),
+            Channel::Control,
+        ),
     ]
 }
 
@@ -283,7 +292,7 @@ fn padded_to(mut value: Vec<u8>, target: usize, field_number: u64) -> Vec<u8> {
 #[test]
 fn every_v1_message_family_decodes_to_its_declared_channel() {
     let cases = valid_messages();
-    assert_eq!(cases.len(), 12);
+    assert_eq!(cases.len(), 13);
 
     for (message_type, payload, expected_channel) in cases {
         let wire = frame(&SESSION, 1, message_type as i32, &payload, PROTOCOL_VERSION);
@@ -349,7 +358,7 @@ fn pairing_invites_use_the_bounded_out_of_band_codec_only() {
 fn codec_assigns_consecutive_ids_and_round_trips_typed_messages() {
     let message = proto::SyncHello {
         device_id: bytes(32, 2),
-        known_object_count: 0,
+        certificates: vec![],
         keys: vec![bytes(20, 3)],
     };
     let mut sender = SessionCodec::new(SESSION);
@@ -482,7 +491,7 @@ fn frame_limit_is_checked_before_malformed_contents_are_parsed() {
 
     let hello = proto::SyncHello {
         device_id: bytes(32, 2),
-        known_object_count: 0,
+        certificates: vec![],
         keys: vec![bytes(20, 3)],
     };
     let valid_payload = hello.encode_to_vec();
@@ -509,7 +518,7 @@ fn frame_limit_is_checked_before_malformed_contents_are_parsed() {
 fn payload_limit_accepts_the_boundary_and_rejects_one_byte_over() {
     let hello = proto::SyncHello {
         device_id: bytes(32, 2),
-        known_object_count: 0,
+        certificates: vec![],
         keys: vec![bytes(20, 3)],
     };
     let payload_at_limit = padded_to(hello.encode_to_vec(), MAX_PAYLOAD_SIZE, 100);
@@ -540,7 +549,7 @@ fn payload_limit_accepts_the_boundary_and_rejects_one_byte_over() {
 fn version_session_and_message_id_failures_do_not_consume_the_next_id() {
     let hello = proto::SyncHello {
         device_id: bytes(32, 2),
-        known_object_count: 0,
+        certificates: vec![],
         keys: vec![bytes(20, 3)],
     }
     .encode_to_vec();
@@ -595,7 +604,7 @@ fn version_session_and_message_id_failures_do_not_consume_the_next_id() {
 fn rejects_zero_or_malformed_session_ids_unknown_types_and_wrong_channels() {
     let hello = proto::SyncHello {
         device_id: bytes(32, 2),
-        known_object_count: 0,
+        certificates: vec![],
         keys: vec![bytes(20, 3)],
     }
     .encode_to_vec();
@@ -658,7 +667,7 @@ fn rejects_zero_or_malformed_session_ids_unknown_types_and_wrong_channels() {
 fn out_of_order_and_malformed_payloads_do_not_advance_the_sequence() {
     let valid_payload = proto::SyncHello {
         device_id: bytes(32, 2),
-        known_object_count: 0,
+        certificates: vec![],
         keys: vec![bytes(20, 3)],
     }
     .encode_to_vec();
@@ -702,17 +711,35 @@ fn synchronization_and_key_transfer_field_limits_are_enforced() {
 
     let mut sync_hello = proto::SyncHello {
         device_id: bytes(32, 2),
-        known_object_count: 1_000_000,
+        certificates: vec![],
         keys: vec![bytes(20, 3)],
     };
     assert!(decode_as(Type::SyncHello, &sync_hello).is_ok());
-    sync_hello.known_object_count = 1_000_001;
-    assert!(matches!(
-        decode_as(Type::SyncHello, &sync_hello),
-        Err(ProtocolError::InvalidField {
-            field: "known_object_count"
-        })
-    ));
+    let certificate = proto::DeviceCertificate {
+        signing_public_key: bytes(32, 4),
+        static_public_key: bytes(32, 5),
+        key: bytes(20, 3),
+        created_at_millis: 1,
+        signature: bytes(8 * 1024, 6),
+    };
+    sync_hello.certificates = vec![certificate.clone(); 33];
+    assert!(decode_as(Type::SyncHello, &sync_hello).is_err());
+    let mut trust = proto::SyncTrust {
+        certificates: vec![certificate],
+        ..proto::SyncTrust::default()
+    };
+    assert!(decode_as(Type::SyncTrust, &trust).is_ok());
+    trust.certificates[0].signature.push(0);
+    assert!(decode_as(Type::SyncTrust, &trust).is_err());
+    let revocation = proto::DeviceRevocation {
+        device_id: bytes(32, 7),
+        key: bytes(20, 3),
+        created_at_millis: 1,
+        signature: vec![1],
+    };
+    trust.certificates.clear();
+    trust.revocations = vec![revocation; 65];
+    assert!(decode_as(Type::SyncTrust, &trust).is_err());
 
     let requested = |index: u16| proto::SyncWanted {
         record_id: unique_id(16, index),

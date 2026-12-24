@@ -53,7 +53,8 @@ use kryptopass_identity::{DeviceId, PublicIdentity};
 use kryptopass_pairing::{EstablishedSession, PairingError};
 use kryptopass_protocol::{Channel, MessagePayload, proto};
 use kryptopass_sync::{
-    Fingerprint, SyncOutbound, SyncProgress, SyncSession, SyncSessionError, SyncStore, TrustSource,
+    Fingerprint, KeyTrust, SyncOutbound, SyncProgress, SyncSession, SyncSessionError, SyncStore,
+    TrustSource,
 };
 use kryptopass_transport::PeerTransport;
 pub use kryptopass_transport::{ConnectionFamily, ConnectionInfo, ConnectionRoute};
@@ -113,8 +114,8 @@ pub struct AnnouncedRoute {
     pub room: [u8; 32],
 }
 
-/// Explicit opt-in binding of a Sync store, a trust source and the keys this
-/// device syncs with the peer.
+/// Explicit opt-in binding of a Sync store, a trust source, the OpenPGP keys'
+/// trust and the keys this device syncs with the peer.
 ///
 /// Supplying this value is the only way to advertise Sync from a session. It
 /// does not create trust or inspect an OpenPGP key; the keys only route what
@@ -122,6 +123,7 @@ pub struct AnnouncedRoute {
 pub struct SyncSessionBinding {
     store: Box<dyn SyncStore + Send>,
     trust: Box<dyn TrustSource + Send>,
+    key_trust: Box<dyn KeyTrust + Send>,
     keys: Vec<Fingerprint>,
     automatic_rounds: bool,
 }
@@ -131,11 +133,13 @@ impl SyncSessionBinding {
     pub fn new(
         store: Box<dyn SyncStore + Send>,
         trust: Box<dyn TrustSource + Send>,
+        key_trust: Box<dyn KeyTrust + Send>,
         keys: Vec<Fingerprint>,
     ) -> Self {
         Self {
             store,
             trust,
+            key_trust,
             keys,
             automatic_rounds: false,
         }

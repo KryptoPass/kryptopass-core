@@ -8,3 +8,4 @@ pub(crate) mod keyring;
 pub(crate) mod model;
 pub(crate) mod operation;
 pub(crate) mod revocation;
+pub(crate) mod signature;

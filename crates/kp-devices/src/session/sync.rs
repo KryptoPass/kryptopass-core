@@ -123,6 +123,7 @@ impl<T: PeerTransport> Connected<'_, T> {
             Some(SyncWorkerOutput::Outbound(outbound)) => {
                 let kind = match &outbound {
                     SyncOutbound::Hello(_) => Some("hello"),
+                    SyncOutbound::Trust(_) => Some("trust"),
                     SyncOutbound::Manifest(_) => Some("manifest"),
                     SyncOutbound::Request(_) => Some("request"),
                     SyncOutbound::Chunk(message)

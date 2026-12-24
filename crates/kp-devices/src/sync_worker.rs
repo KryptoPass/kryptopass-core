@@ -45,6 +45,7 @@ pub(crate) fn spawn_sync_worker(
         let mut engine = match SyncSession::new(
             binding.store,
             binding.trust,
+            binding.key_trust,
             local_device_id,
             expected_peer,
             binding.keys,
@@ -137,8 +138,15 @@ pub(crate) fn spawn_sync_worker(
                     if cfg!(debug_assertions) {
                         let counts = match &outbound {
                             SyncOutbound::Hello(message) => {
-                                format!("hello objects={}", message.known_object_count)
+                                format!("hello certificates={}", message.certificates.len())
                             }
+                            SyncOutbound::Trust(message) => format!(
+                                "trust page={} last={} certificates={} revocations={}",
+                                message.page_index,
+                                message.last_page,
+                                message.certificates.len(),
+                                message.revocations.len()
+                            ),
                             SyncOutbound::Manifest(message) => format!(
                                 "manifest page={} last={} heads={}",
                                 message.page_index,
@@ -221,8 +229,15 @@ pub(crate) fn spawn_sync_worker(
                     if cfg!(debug_assertions) {
                         let counts = match &payload {
                             MessagePayload::SyncHello(message) => {
-                                format!("objects={}", message.known_object_count)
+                                format!("certificates={}", message.certificates.len())
                             }
+                            MessagePayload::SyncTrust(message) => format!(
+                                "page={} last={} certificates={} revocations={}",
+                                message.page_index,
+                                message.last_page,
+                                message.certificates.len(),
+                                message.revocations.len()
+                            ),
                             MessagePayload::SyncManifest(message) => format!(
                                 "page={} last={} heads={}",
                                 message.page_index,

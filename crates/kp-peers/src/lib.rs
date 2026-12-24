@@ -390,8 +390,7 @@ impl PeerHost {
         })
     }
 
-    /// Trust for Sync sessions: this device, the authorized peers, and the
-    /// forgotten devices for verifying the history they signed.
+    /// Trust for Sync sessions: this device and the authorized peers.
     pub fn sync_trust(&self) -> ProfileTrust {
         ProfileTrust {
             local: self.identity.public_identity(),
@@ -408,10 +407,9 @@ impl PeerHost {
     pub fn forget_peer(&self, peer: DeviceId) -> Result<(), PeerError> {
         let mut store = SqliteTrustStore::open_existing(&self.directory, self.identity.device_id())
             .map_err(|_| PeerError::Profile)?;
-        let identity = store
+        store
             .lookup_trusted_peer(&peer)
             .map_err(map_forget_trust_error)?;
-        profile_trust::keep_forgotten_author(&self.directory, &identity)?;
         for book in [
             internet_routes::RouteBook::Hosted,
             internet_routes::RouteBook::Peer,
@@ -1276,9 +1274,6 @@ fn validate_reset_profile_artifacts(
                     }
                     validate_private_artifact(&path, 1024 * 1024)?;
                 }
-                // Forgotten authors verify vault history, which is not pairing
-                // state: a reset keeps them.
-                profile_trust::DIRECTORY => profile_trust::validate_directory(&path)?,
                 _ => return Err(PeerError::Profile),
             }
         }

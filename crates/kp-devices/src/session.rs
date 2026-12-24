@@ -538,6 +538,7 @@ fn is_sync_message(message_type: proto::MessageType) -> bool {
     matches!(
         message_type,
         proto::MessageType::SyncHello
+            | proto::MessageType::SyncTrust
             | proto::MessageType::SyncManifest
             | proto::MessageType::SyncRequest
             | proto::MessageType::SyncChunk

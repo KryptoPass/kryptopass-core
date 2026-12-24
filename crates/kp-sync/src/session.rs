@@ -12,10 +12,14 @@ use crate::model::{
     SYNC_MAX_OBJECTS, SYNC_MAX_OBJECTS_PER_BATCH, SYNC_MAX_RECIPIENTS, SyncError, TrustSource,
     fresh_id, is_zero_id,
 };
-use crate::store::{SyncStore, VersionMeta, route, verify_batch};
-use crate::wire::{Batch, decode_batch, encode_batch};
+use crate::plan::verify_batch;
+use crate::store::{Index, SyncStore, VersionMeta, route, vouched};
+use crate::trust::{Authority, KeyTrust, SYNC_MAX_STATEMENTS, Statements};
+use crate::wire::{
+    Batch, decode_batch, decode_statements, encode_batch, encode_certificate, encode_revocation,
+};
 use kryptopass_identity::{DeviceId, PublicIdentity};
-use kryptopass_protocol::{MessagePayload, proto};
+use kryptopass_protocol::{MAX_TRUST_PAGE_STATEMENTS, MessagePayload, proto};
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -62,8 +66,6 @@ pub enum SyncSessionError {
     Capacity,
     /// A store read or transactional write failed.
     Storage,
-    /// An object author is absent from the explicit trust source.
-    UnknownAuthor,
     /// The operating system random source failed.
     Randomness,
 }
@@ -83,7 +85,6 @@ impl fmt::Display for SyncSessionError {
             Self::Timeout => "sync session timed out",
             Self::Capacity => "sync session limit exceeded",
             Self::Storage => "sync store operation failed",
-            Self::UnknownAuthor => "sync object author is not trusted",
             Self::Randomness => "sync random source failed",
         })
     }
@@ -94,7 +95,6 @@ impl std::error::Error for SyncSessionError {}
 fn map_sync_error(error: SyncError) -> SyncSessionError {
     match error {
         SyncError::Storage | SyncError::InvalidStore => SyncSessionError::Storage,
-        SyncError::UnknownAuthor => SyncSessionError::UnknownAuthor,
         SyncError::Randomness => SyncSessionError::Randomness,
         SyncError::LimitExceeded | SyncError::Allocation => SyncSessionError::Capacity,
         _ => SyncSessionError::Protocol,
@@ -105,6 +105,8 @@ fn map_sync_error(error: SyncError) -> SyncSessionError {
 pub enum SyncOutbound {
     /// Announces this side and its keys after SessionHello negotiation.
     Hello(proto::SyncHello),
+    /// Certificates and revocations of who wrote what this side offers.
+    Trust(proto::SyncTrust),
     /// Publishes the frozen local manifest for this round.
     Manifest(proto::SyncManifest),
     /// Requests missing heads from the peer's frozen snapshot.
@@ -117,10 +119,25 @@ pub enum SyncOutbound {
     Ack(proto::SyncAck),
 }
 
+impl SyncOutbound {
+    fn encoded_len(&self) -> usize {
+        match self {
+            Self::Hello(payload) => payload.encoded_len(),
+            Self::Trust(payload) => payload.encoded_len(),
+            Self::Manifest(payload) => payload.encoded_len(),
+            Self::Request(payload) => payload.encoded_len(),
+            Self::Chunk(payload) => payload.encoded_len(),
+            Self::Commit(payload) => payload.encoded_len(),
+            Self::Ack(payload) => payload.encoded_len(),
+        }
+    }
+}
+
 impl fmt::Debug for SyncOutbound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Hello(_) => "SyncOutbound::Hello([redacted])",
+            Self::Trust(_) => "SyncOutbound::Trust([redacted])",
             Self::Manifest(_) => "SyncOutbound::Manifest([redacted])",
             Self::Request(_) => "SyncOutbound::Request([redacted])",
             Self::Chunk(_) => "SyncOutbound::Chunk([redacted])",
@@ -138,6 +155,10 @@ impl SyncOutbound {
             Self::Hello(payload) => (
                 proto::MessageType::SyncHello,
                 MessagePayload::SyncHello(payload),
+            ),
+            Self::Trust(payload) => (
+                proto::MessageType::SyncTrust,
+                MessagePayload::SyncTrust(payload),
             ),
             Self::Manifest(payload) => (
                 proto::MessageType::SyncManifest,
@@ -185,6 +206,10 @@ pub struct SyncProgress {
     pub state: SyncProgressState,
     /// Objects received from the peer and committed in this round.
     pub received_objects: usize,
+    /// Those of them kept out of the vault for lack of proof or permission.
+    pub set_aside_objects: usize,
+    /// Whether some key certifies both devices; nothing is offered otherwise.
+    pub certified: bool,
     /// Objects the peer acknowledged in this round.
     pub acknowledged_objects: usize,
     /// Number of heads in the local frozen manifest.
@@ -193,10 +218,26 @@ pub struct SyncProgress {
     pub remote_heads: usize,
 }
 
+/// One certificate or revocation, ready for a `SyncTrust` page.
+enum Statement {
+    Certificate(proto::DeviceCertificate),
+    Revocation(proto::DeviceRevocation),
+}
+
+impl Statement {
+    /// Its size inside a page, with room for the field header.
+    fn size(&self) -> usize {
+        8 + match self {
+            Self::Certificate(value) => value.encoded_len(),
+            Self::Revocation(value) => value.encoded_len(),
+        }
+    }
+}
+
 struct FrozenSnapshot {
     snapshot_id: Id,
-    /// Everything stored, routed or not, to notice writes made meanwhile.
-    stored_count: usize,
+    /// Who signed anything offered to this peer.
+    authors: HashSet<DeviceId>,
     /// Objects offered to this peer.
     object_count: usize,
     manifest: Vec<Head>,
@@ -231,7 +272,6 @@ struct OutboundTransfer {
     items: Vec<PlanItem>,
     /// Records in the batch, shared with the peer once it acknowledges.
     records: Vec<Id>,
-    author_device_ids: Vec<DeviceId>,
 }
 
 /// An explicitly bound, event-driven Sync session that runs bounded rounds.
@@ -241,6 +281,11 @@ struct OutboundTransfer {
 pub struct SyncSession {
     store: Box<dyn SyncStore + Send>,
     trust: Box<dyn TrustSource + Send>,
+    key_trust: Box<dyn KeyTrust + Send>,
+    /// Who may write, from the statements in the store.
+    authority: Authority,
+    /// The statements `authority` comes from.
+    known: Statements,
     local_identity: PublicIdentity,
     expected_peer: PublicIdentity,
     /// Keys this side syncs with the peer; they route what it is offered.
@@ -257,7 +302,11 @@ pub struct SyncSession {
     baseline_object_count: Option<usize>,
     round_inserted_count: usize,
     remote_hello_received: bool,
-    remote_known_object_count: usize,
+    /// Keys both devices are certified for: the only ones that route anything.
+    certified_keys: Vec<Fingerprint>,
+    remote_statements: Statements,
+    remote_trust_next_page: u32,
+    remote_trust_received: bool,
     remote_manifest_received: bool,
     /// Index of the next streamed manifest page expected from the peer.
     remote_manifest_next_page: u32,
@@ -282,6 +331,7 @@ pub struct SyncSession {
     issued_transfer_ids: HashSet<Id>,
     inbound_objects: HashSet<(Id, Option<Id>)>,
     received_object_count: usize,
+    set_aside_count: usize,
     acknowledged_object_count: usize,
     failed: bool,
     failure: Option<SyncSessionError>,
@@ -303,12 +353,21 @@ impl SyncSession {
     pub fn new(
         store: Box<dyn SyncStore + Send>,
         trust: Box<dyn TrustSource + Send>,
+        key_trust: Box<dyn KeyTrust + Send>,
         local_device_id: DeviceId,
         expected_peer: PublicIdentity,
         keys: Vec<Fingerprint>,
         now: Instant,
     ) -> Result<Self, SyncSessionError> {
-        match Self::new_inner(store, trust, local_device_id, expected_peer, keys, now) {
+        match Self::new_inner(
+            store,
+            trust,
+            key_trust,
+            local_device_id,
+            expected_peer,
+            keys,
+            now,
+        ) {
             Ok(session) => {
                 debug!(
                     local_serves_first = session.local_is_smaller,
@@ -325,6 +384,7 @@ impl SyncSession {
     fn new_inner(
         store: Box<dyn SyncStore + Send>,
         trust: Box<dyn TrustSource + Send>,
+        key_trust: Box<dyn KeyTrust + Send>,
         local_device_id: DeviceId,
         expected_peer: PublicIdentity,
         mut keys: Vec<Fingerprint>,
@@ -352,9 +412,14 @@ impl SyncSession {
         {
             return Err(SyncSessionError::TrustRevoked);
         }
+        let known = store.statements().map_err(map_sync_error)?;
+        let authority = Authority::new(&known, key_trust.as_ref()).map_err(map_sync_error)?;
         let mut session = Self {
             store,
             trust,
+            key_trust,
+            authority,
+            known,
             local_identity: local,
             expected_peer,
             keys,
@@ -369,7 +434,10 @@ impl SyncSession {
             baseline_object_count: None,
             round_inserted_count: 0,
             remote_hello_received: false,
-            remote_known_object_count: 0,
+            certified_keys: Vec::new(),
+            remote_statements: Statements::default(),
+            remote_trust_next_page: 0,
+            remote_trust_received: false,
             remote_manifest_received: false,
             remote_manifest_next_page: 0,
             local_is_smaller: local_device_id.as_bytes() < expected_peer.device_id.as_bytes(),
@@ -393,12 +461,13 @@ impl SyncSession {
             issued_transfer_ids: HashSet::new(),
             inbound_objects: HashSet::new(),
             received_object_count: 0,
+            set_aside_count: 0,
             acknowledged_object_count: 0,
             failed: false,
             failure: None,
             complete: false,
         };
-        session.queue_snapshot_hello()?;
+        session.queue_hello()?;
         Ok(session)
     }
 
@@ -494,9 +563,6 @@ impl SyncSession {
             return Ok(Some(message));
         }
 
-        if let Some(transfer) = self.outbound_transfer.as_ref() {
-            self.ensure_authors_trusted(&transfer.author_device_ids)?;
-        }
         let Some(transfer) = self.outbound_transfer.as_mut() else {
             return Ok(None);
         };
@@ -569,6 +635,9 @@ impl SyncSession {
         let result = match (message_type, payload) {
             (proto::MessageType::SyncHello, MessagePayload::SyncHello(hello)) => {
                 self.on_hello(hello)
+            }
+            (proto::MessageType::SyncTrust, MessagePayload::SyncTrust(trust)) => {
+                self.on_trust(trust)
             }
             (proto::MessageType::SyncManifest, MessagePayload::SyncManifest(manifest)) => {
                 self.on_manifest(manifest)
@@ -645,6 +714,8 @@ impl SyncSession {
         SyncProgress {
             state,
             received_objects: self.received_object_count,
+            set_aside_objects: self.set_aside_count,
+            certified: !self.certified_keys.is_empty(),
             acknowledged_objects: self.acknowledged_object_count,
             local_heads: self
                 .local_snapshot
@@ -722,7 +793,6 @@ impl SyncSession {
             return Err(SyncSessionError::Protocol);
         }
         if hello.device_id.as_slice() != self.expected_peer.device_id.as_bytes()
-            || hello.known_object_count > SESSION_MAX_KNOWN_OBJECTS as u64
             || hello.keys.is_empty()
             || hello.keys.len() > SYNC_MAX_RECIPIENTS
         {
@@ -741,15 +811,44 @@ impl SyncSession {
         }
         self.peer_keys = peer_keys;
         self.remote_hello_received = true;
-        self.remote_known_object_count =
-            usize::try_from(hello.known_object_count).map_err(|_| SyncSessionError::Capacity)?;
+        let presented =
+            decode_statements(hello.certificates, Vec::new()).map_err(map_sync_error)?;
+        if presented
+            .certificates
+            .iter()
+            .any(|certificate| certificate.device != self.expected_peer)
+        {
+            return Err(SyncSessionError::InvalidBinding);
+        }
+        self.learn(presented)?;
+        self.certified_keys = self
+            .keys
+            .iter()
+            .filter(|key| {
+                [
+                    &self.local_identity.device_id,
+                    &self.expected_peer.device_id,
+                ]
+                .iter()
+                .all(|device| self.authority.is_certified(device, key))
+            })
+            .cloned()
+            .collect();
+        if self.certified_keys.is_empty() {
+            info!(
+                reason = "not_certified",
+                keys = self.keys.len(),
+                "Sync offers nothing to this peer"
+            );
+        }
+        self.freeze_local_snapshot()?;
+        self.queue_trust()?;
         let snapshot = self
             .local_snapshot
             .as_ref()
             .ok_or(SyncSessionError::Protocol)?;
         let snapshot_id = snapshot.snapshot_id;
         debug!(
-            remote_objects = self.remote_known_object_count,
             local_objects = snapshot.object_count,
             local_serves_first = self.local_is_smaller,
             "Sync hello accepted"
@@ -772,39 +871,180 @@ impl SyncSession {
                 page_index: u32::try_from(index).map_err(|_| SyncSessionError::Capacity)?,
                 last_page: index == last_index,
             };
-            self.queue_manifest_page(page)?;
+            self.queue_page(SyncOutbound::Manifest(page))?;
         }
         Ok(())
     }
-    fn queue_snapshot_hello(&mut self) -> Result<(), SyncSessionError> {
-        // A write committed meanwhile belongs to the next round. This greeting
-        // and its manifest describe the same frozen state, even if the peer is slow.
-        let snapshot = self.freeze_local_snapshot()?;
+
+    /// Verifies and stores what a peer says about devices, and decides again
+    /// what waited for it.
+    fn learn(&mut self, statements: Statements) -> Result<(), SyncSessionError> {
+        self.refresh_authority()?;
+        let news = statements
+            .verified_news(&self.known, self.key_trust.as_ref())
+            .map_err(map_sync_error)?;
+        if news.is_empty() {
+            return Ok(());
+        }
+        info!(
+            certificates = news.certificates.len(),
+            revocations = news.revocations.len(),
+            "Sync learned device certificates"
+        );
+        self.store.add_statements(&news).map_err(map_sync_error)?;
+        self.round_inserted_count = self
+            .round_inserted_count
+            .checked_add(news.len())
+            .ok_or(SyncSessionError::Capacity)?;
+        self.refresh_authority()
+    }
+
+    /// Takes the statements stored since the last look, by this session or
+    /// another handle, so a revocation counts at once in every live session.
+    fn refresh_authority(&mut self) -> Result<(), SyncSessionError> {
+        let known = self.store.statements().map_err(map_sync_error)?;
+        if known == self.known {
+            return Ok(());
+        }
+        self.authority = Authority::new(&known, self.key_trust.as_ref()).map_err(map_sync_error)?;
+        self.known = known;
+        self.reconsider()
+    }
+
+    fn reconsider(&mut self) -> Result<(), SyncSessionError> {
+        let outcome = self
+            .store
+            .reconsider(&self.authority)
+            .map_err(map_sync_error)?;
+        if outcome.inserted > 0 {
+            info!(
+                inserted = outcome.inserted,
+                "Sync applied what was set aside"
+            );
+            self.round_inserted_count = self
+                .round_inserted_count
+                .checked_add(outcome.inserted)
+                .ok_or(SyncSessionError::Capacity)?;
+        }
+        Ok(())
+    }
+
+    /// Sends who wrote what the manifest will offer, and every statement of
+    /// the keys synced with the peer. A peer without a certificate gets none.
+    fn queue_trust(&mut self) -> Result<(), SyncSessionError> {
+        let snapshot = self
+            .local_snapshot
+            .as_ref()
+            .ok_or(SyncSessionError::Protocol)?;
+        let known = if self.certified_keys.is_empty() {
+            Statements::default()
+        } else {
+            self.store.statements().map_err(map_sync_error)?
+        };
+        let relevant = |device: &DeviceId, key: &Fingerprint| {
+            self.certified_keys.contains(key) || snapshot.authors.contains(device)
+        };
+        let certificates = known
+            .certificates
+            .iter()
+            .filter(|statement| relevant(&statement.device.device_id, &statement.key))
+            .map(|statement| Statement::Certificate(encode_certificate(statement)));
+        let revocations = known
+            .revocations
+            .iter()
+            .filter(|statement| relevant(&statement.device, &statement.key))
+            .map(|statement| Statement::Revocation(encode_revocation(statement)));
+        // Revocations first: they must arrive even if the limit cuts the rest.
+        let mut pages = vec![proto::SyncTrust::default()];
+        let mut bytes = 0;
+        for statement in revocations.chain(certificates).take(SYNC_MAX_STATEMENTS) {
+            let size = statement.size();
+            let full = pages.last().is_none_or(|page| {
+                page.certificates.len() + page.revocations.len() >= MAX_TRUST_PAGE_STATEMENTS
+                    || bytes + size > SESSION_CHUNK_BYTES
+            });
+            if full {
+                pages.push(proto::SyncTrust::default());
+                bytes = 0;
+            }
+            bytes += size;
+            if let Some(page) = pages.last_mut() {
+                match statement {
+                    Statement::Certificate(value) => page.certificates.push(value),
+                    Statement::Revocation(value) => page.revocations.push(value),
+                }
+            }
+        }
+        let last = pages.len() - 1;
+        for (index, mut page) in pages.into_iter().enumerate() {
+            page.page_index = u32::try_from(index).map_err(|_| SyncSessionError::Capacity)?;
+            page.last_page = index == last;
+            self.queue_page(SyncOutbound::Trust(page))?;
+        }
+        Ok(())
+    }
+
+    fn on_trust(&mut self, trust: proto::SyncTrust) -> Result<(), SyncSessionError> {
+        if !self.remote_hello_received
+            || self.remote_trust_received
+            || trust.page_index != self.remote_trust_next_page
+        {
+            return Err(SyncSessionError::Protocol);
+        }
+        self.remote_trust_next_page += 1;
+        let mut page =
+            decode_statements(trust.certificates, trust.revocations).map_err(map_sync_error)?;
+        if page.is_empty() && !trust.last_page {
+            return Err(SyncSessionError::Protocol);
+        }
+        self.remote_statements
+            .certificates
+            .append(&mut page.certificates);
+        self.remote_statements
+            .revocations
+            .append(&mut page.revocations);
+        if self.remote_statements.len() > SYNC_MAX_STATEMENTS {
+            return Err(SyncSessionError::Capacity);
+        }
+        if trust.last_page {
+            self.remote_trust_received = true;
+            let statements = std::mem::take(&mut self.remote_statements);
+            self.learn(statements)?;
+        }
+        Ok(())
+    }
+
+    fn queue_hello(&mut self) -> Result<(), SyncSessionError> {
         info!(
             round = self.round_number,
-            objects = snapshot.object_count,
-            heads = snapshot.manifest.len(),
             local_serves_first = self.local_is_smaller,
             "Sync round started"
         );
-        self.baseline_object_count = Some(snapshot.stored_count);
-        self.local_snapshot = Some(snapshot);
+        if self.round_number == 1 {
+            // A key may have been imported or accepted since the last session.
+            self.reconsider()?;
+        }
+        self.refresh_authority()?;
         self.queue_control(SyncOutbound::Hello(self.local_hello()?))
     }
 
     fn local_hello(&self) -> Result<proto::SyncHello, SyncSessionError> {
-        let known_object_count = self
-            .local_snapshot
-            .as_ref()
-            .ok_or(SyncSessionError::Protocol)?
-            .object_count;
+        let statements = self.store.statements().map_err(map_sync_error)?;
         Ok(proto::SyncHello {
             device_id: self.local_identity.device_id.as_bytes().to_vec(),
-            known_object_count: known_object_count as u64,
             keys: self
                 .keys
                 .iter()
                 .map(|key| key.as_bytes().to_vec())
+                .collect(),
+            certificates: statements
+                .certificates
+                .iter()
+                .filter(|certificate| {
+                    certificate.device == self.local_identity
+                        && self.keys.contains(&certificate.key)
+                })
+                .map(encode_certificate)
                 .collect(),
         })
     }
@@ -825,7 +1065,7 @@ impl SyncSession {
         );
         self.reset_round_state(now);
         self.round_starts.push_back(now);
-        self.queue_snapshot_hello()?;
+        self.queue_hello()?;
         Ok(())
     }
 
@@ -850,7 +1090,7 @@ impl SyncSession {
         );
         self.reset_round_state(now);
         self.round_starts.push_back(now);
-        self.queue_snapshot_hello()?;
+        self.queue_hello()?;
         Ok(true)
     }
 
@@ -870,7 +1110,10 @@ impl SyncSession {
         self.baseline_object_count = None;
         self.round_inserted_count = 0;
         self.remote_hello_received = false;
-        self.remote_known_object_count = 0;
+        self.certified_keys.clear();
+        self.remote_statements = Statements::default();
+        self.remote_trust_next_page = 0;
+        self.remote_trust_received = false;
         self.remote_manifest_received = false;
         self.remote_manifest_next_page = 0;
         self.local_snapshot = None;
@@ -893,6 +1136,7 @@ impl SyncSession {
         self.issued_transfer_ids.clear();
         self.inbound_objects.clear();
         self.received_object_count = 0;
+        self.set_aside_count = 0;
         self.acknowledged_object_count = 0;
         self.complete = false;
         self.local_hello_sent = false;
@@ -905,10 +1149,7 @@ impl SyncSession {
         let covered = baseline
             .checked_add(self.round_inserted_count)
             .ok_or(SyncSessionError::Capacity)?;
-        let current = self.store.object_count().map_err(map_sync_error)?;
-        if current > SESSION_MAX_KNOWN_OBJECTS {
-            return Err(SyncSessionError::Capacity);
-        }
+        let current = self.stored_count()?;
         // Permanent deletions purge versions, so the count can drop: a received deletion (a
         // removed folder, say) or one made here. Any difference is a change to cover with one
         // more round, whose baseline is the new count; it is never a storage fault.
@@ -920,8 +1161,10 @@ impl SyncSession {
         }
         Ok(current != covered)
     }
+
     fn on_manifest(&mut self, manifest: proto::SyncManifest) -> Result<(), SyncSessionError> {
         if !self.remote_hello_received
+            || !self.remote_trust_received
             || self.remote_manifest_received
             || manifest.snapshot_id.len() != 16
             || manifest.snapshot_id.iter().all(|byte| *byte == 0)
@@ -949,7 +1192,7 @@ impl SyncSession {
             .remote_manifest
             .len()
             .checked_add(manifest.heads.len())
-            .is_none_or(|total| total > self.remote_known_object_count)
+            .is_none_or(|total| total > SESSION_MAX_KNOWN_OBJECTS)
         {
             return Err(SyncSessionError::Capacity);
         }
@@ -1238,14 +1481,22 @@ impl SyncSession {
                 return Err(SyncSessionError::Protocol);
             }
         }
-        verify_batch(&batch, self.trust.as_ref()).map_err(map_sync_error)?;
+        self.refresh_authority()?;
+        verify_batch(&batch, &self.authority).map_err(map_sync_error)?;
         // The store applies the batch atomically; no accepted ACK is queued
         // before it returns.
         let outcome = self
             .store
-            .apply(batch, &self.expected_peer.device_id)
+            .apply(batch, &self.expected_peer.device_id, &self.authority)
             .map_err(map_sync_error)?;
         self.received_object_count = projected_count;
+        self.set_aside_count += outcome.set_aside;
+        if outcome.set_aside > 0 {
+            warn!(
+                objects = outcome.set_aside,
+                "Sync objects set aside: no proof or permission"
+            );
+        }
         self.round_inserted_count = self
             .round_inserted_count
             .checked_add(outcome.inserted)
@@ -1304,17 +1555,50 @@ impl SyncSession {
         Ok(())
     }
 
-    fn freeze_local_snapshot(&self) -> Result<FrozenSnapshot, SyncSessionError> {
+    /// Objects and statements stored: a new certificate also starts a round.
+    fn stored_count(&self) -> Result<usize, SyncSessionError> {
+        let objects = self.store.object_count().map_err(map_sync_error)?;
+        let statements = self.store.statements().map_err(map_sync_error)?;
+        Ok(objects + statements.len())
+    }
+
+    /// Freezes what this side offers. A write committed meanwhile belongs to
+    /// the next round.
+    fn freeze_local_snapshot(&mut self) -> Result<(), SyncSessionError> {
+        // Counted before reading, so a write made meanwhile shows as a change.
+        self.baseline_object_count = Some(self.stored_count()?);
+        self.round_inserted_count = 0;
         let index = self.store.index().map_err(map_sync_error)?;
-        let stored_count = index.versions.len() + index.deletions.len();
-        if stored_count > SESSION_MAX_KNOWN_OBJECTS {
+        if index.versions.len() + index.deletions.len() > SESSION_MAX_KNOWN_OBJECTS {
             return Err(SyncSessionError::Capacity);
         }
         let shared = self
             .store
             .shared_records(&self.expected_peer.device_id)
             .map_err(map_sync_error)?;
-        let routed = route(index, &self.keys, &shared).map_err(map_sync_error)?;
+        let index = if self.certified_keys.is_empty() {
+            Index::default()
+        } else {
+            vouched(index, &self.authority).map_err(map_sync_error)?
+        };
+        let authors = index
+            .versions
+            .iter()
+            .map(|meta| (meta.record_id, meta.author))
+            .chain(
+                index
+                    .deletions
+                    .iter()
+                    .map(|mark| (mark.record_id, mark.author)),
+            )
+            .collect::<Vec<_>>();
+        let routed = route(index, &self.certified_keys, &shared).map_err(map_sync_error)?;
+        let records: HashSet<Id> = routed.heads.iter().map(|head| head.record_id).collect();
+        let authors = authors
+            .into_iter()
+            .filter(|(record, _)| records.contains(record))
+            .map(|(_, author)| author)
+            .collect();
         let deletions = routed
             .heads
             .iter()
@@ -1332,15 +1616,16 @@ impl SyncSession {
             heads = routed.heads.len(),
             "Sync local snapshot frozen"
         );
-        Ok(FrozenSnapshot {
+        self.local_snapshot = Some(FrozenSnapshot {
             snapshot_id: fresh_id().map_err(map_sync_error)?,
-            stored_count,
+            authors,
             object_count,
             manifest: routed.heads,
             heads,
             versions: routed.versions,
             order: routed.order,
-        })
+        });
+        Ok(())
     }
 
     /// Deletion marks first, then the requested versions with every ancestor
@@ -1392,11 +1677,10 @@ impl SyncSession {
         let mut batch = Batch::default();
         let mut items = Vec::new();
         let mut records = Vec::new();
-        let mut authors = Vec::new();
         let mut included = HashSet::new();
         let mut estimated_bytes = 0_usize;
         for item in self.outbound_plan.iter().take(SYNC_MAX_OBJECTS_PER_BATCH) {
-            let (size, record, author) = match item {
+            let (size, record) = match item {
                 PlanItem::Deletion(record_id) => {
                     let deletion = self
                         .store
@@ -1410,17 +1694,17 @@ impl SyncSession {
                     if deletion.hash().map_err(map_sync_error)? != advertised.object_hash {
                         return Err(SyncSessionError::Storage);
                     }
-                    let author = self.verified_author(deletion.author)?;
-                    deletion
-                        .verify_known(author.as_ref())
-                        .map_err(|_| SyncSessionError::Storage)?;
+                    if let Some(author) = self.authority.identity(&deletion.author) {
+                        deletion
+                            .verify(author)
+                            .map_err(|_| SyncSessionError::Storage)?;
+                    }
                     let size = OBJECT_OVERHEAD;
                     if !fits(estimated_bytes, size, items.is_empty())? {
                         break;
                     }
-                    let author = deletion.author;
                     batch.deletions.push(deletion);
-                    (size, *record_id, author)
+                    (size, *record_id)
                 }
                 PlanItem::Version(version_id) => {
                     let meta = snapshot
@@ -1437,10 +1721,11 @@ impl SyncSession {
                     {
                         return Err(SyncSessionError::Storage);
                     }
-                    let author = self.verified_author(version.author)?;
-                    version
-                        .verify_known(author.as_ref())
-                        .map_err(|_| SyncSessionError::Storage)?;
+                    if let Some(author) = self.authority.identity(&version.author) {
+                        version
+                            .verify(author)
+                            .map_err(|_| SyncSessionError::Storage)?;
+                    }
                     // A blob a parent already names is with the receiver, or
                     // travels with that parent earlier in this round.
                     let mut blobs = Vec::new();
@@ -1448,7 +1733,7 @@ impl SyncSession {
                         let in_parent = version.parents.iter().any(|parent| {
                             snapshot
                                 .versions
-                                .get(parent)
+                                .get(&parent.version_id)
                                 .is_some_and(|parent| parent.blobs.contains(hash))
                         });
                         if in_parent || included.contains(hash) {
@@ -1471,16 +1756,14 @@ impl SyncSession {
                         included.insert(hash);
                         batch.blobs.push(blob);
                     }
-                    let author = version.author;
                     let record = version.record_id;
                     batch.versions.push(version);
-                    (size, record, author)
+                    (size, record)
                 }
             };
             estimated_bytes += size;
             items.push(*item);
             records.push(record);
-            authors.push(author);
         }
         let encoded = encode_batch(&batch).map_err(map_sync_error)?;
         for _ in 0..items.len() {
@@ -1517,7 +1800,6 @@ impl SyncSession {
             commit_sent: false,
             items,
             records,
-            author_device_ids: authors,
         });
         debug!(
             objects = object_count,
@@ -1527,22 +1809,6 @@ impl SyncSession {
             "Sync outbound batch prepared"
         );
         Ok(())
-    }
-
-    /// The identity of a stored object's author, to recheck its signature
-    /// before serving it; `None` when this device never knew the author (it
-    /// received the object from another device). Either way it is served.
-    fn verified_author(
-        &self,
-        author: DeviceId,
-    ) -> Result<Option<PublicIdentity>, SyncSessionError> {
-        let identity = self.trust.lookup_history(author).map_err(map_sync_error)?;
-        if let Some(identity) = identity
-            && (identity.device_id != author || identity.validate().is_err())
-        {
-            return Err(SyncSessionError::Protocol);
-        }
-        Ok(identity)
     }
 
     fn begin_receive_phase(&mut self) -> Result<(), SyncSessionError> {
@@ -1618,7 +1884,10 @@ impl SyncSession {
             return Ok(true);
         }
         let Some(version_id) = head.version_id else {
-            return Ok(false);
+            return self
+                .store
+                .is_set_aside(&head.object_hash)
+                .map_err(map_sync_error);
         };
         match self.store.version(&version_id).map_err(map_sync_error)? {
             Some(version) => {
@@ -1629,36 +1898,31 @@ impl SyncSession {
                 }
                 Ok(true)
             }
-            None => Ok(false),
+            None => self
+                .store
+                .is_set_aside(&head.object_hash)
+                .map_err(map_sync_error),
         }
     }
 
-    /// Manifest pages bypass the small control backlog: all of them are queued
-    /// at once, in order, before any request that depends on them.
-    fn queue_manifest_page(&mut self, page: proto::SyncManifest) -> Result<(), SyncSessionError> {
+    /// Pages bypass the small control backlog: all of them are queued at once,
+    /// in order, before any request that depends on them.
+    fn queue_page(&mut self, page: SyncOutbound) -> Result<(), SyncSessionError> {
         if page.encoded_len() > kryptopass_protocol::MAX_PAYLOAD_SIZE {
             return Err(SyncSessionError::Capacity);
         }
-        self.control_queue.push_back(SyncOutbound::Manifest(page));
+        self.control_queue.push_back(page);
         Ok(())
     }
 
     fn queue_control(&mut self, message: SyncOutbound) -> Result<(), SyncSessionError> {
-        let encoded_len = match &message {
-            SyncOutbound::Hello(payload) => payload.encoded_len(),
-            SyncOutbound::Manifest(payload) => payload.encoded_len(),
-            SyncOutbound::Request(payload) => payload.encoded_len(),
-            SyncOutbound::Chunk(payload) => payload.encoded_len(),
-            SyncOutbound::Commit(payload) => payload.encoded_len(),
-            SyncOutbound::Ack(payload) => payload.encoded_len(),
-        };
-        if encoded_len > kryptopass_protocol::MAX_PAYLOAD_SIZE {
+        if message.encoded_len() > kryptopass_protocol::MAX_PAYLOAD_SIZE {
             return Err(SyncSessionError::Capacity);
         }
         let pending = self
             .control_queue
             .iter()
-            .filter(|queued| !matches!(queued, SyncOutbound::Manifest(_)))
+            .filter(|queued| !matches!(queued, SyncOutbound::Manifest(_) | SyncOutbound::Trust(_)))
             .count();
         if pending >= MAX_PENDING_CONTROL {
             return Err(SyncSessionError::Capacity);
@@ -1681,16 +1945,6 @@ impl SyncSession {
         } else {
             Err(SyncSessionError::TrustRevoked)
         }
-    }
-
-    fn ensure_authors_trusted(
-        &self,
-        author_device_ids: &[DeviceId],
-    ) -> Result<(), SyncSessionError> {
-        for author_device_id in author_device_ids {
-            self.verified_author(*author_device_id)?;
-        }
-        Ok(())
     }
 
     fn refresh_completion(&mut self) {

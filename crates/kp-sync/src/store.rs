@@ -1,15 +1,15 @@
 //! What Sync needs from storage, and the rules every store applies.
 //!
 //! A store keeps versions, deletion marks and blobs, and remembers which
-//! records it exchanged with each peer. It has no Sync logic of its own:
-//! [`verify_batch`] checks what needs no stored data (fields, signatures,
-//! authors, blob hashes) and [`plan_apply`] decides, against what is stored,
-//! what a batch adds. A store runs `plan_apply` inside the transaction that
-//! writes its result, so the decision and the write see the same data.
+//! records it exchanged with each peer, the device certificates and the
+//! objects set aside. It has no Sync logic of its own: [`crate::verify_batch`]
+//! checks what needs no stored data and [`crate::plan_apply`] decides, against
+//! what is stored, what a batch adds. A store runs `plan_apply` inside the
+//! transaction that writes its result, so the decision and the write see the
+//! same data.
 
-use crate::model::{
-    Deletion, Digest, Fingerprint, Head, Id, RecordKind, SyncError, TrustSource, Version, blob_hash,
-};
+use crate::model::{Deletion, Digest, Fingerprint, Head, Id, RecordKind, SyncError, Version};
+use crate::trust::{Authority, Statements};
 use crate::wire::Batch;
 use kryptopass_identity::DeviceId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -20,6 +20,7 @@ pub struct VersionMeta {
     pub record_kind: RecordKind,
     pub record_id: Id,
     pub version_id: Id,
+    pub author: DeviceId,
     pub hash: Digest,
     pub parents: Vec<Id>,
     pub recipients: Vec<Fingerprint>,
@@ -32,6 +33,7 @@ pub struct VersionMeta {
 pub struct DeletionMeta {
     pub record_kind: RecordKind,
     pub record_id: Id,
+    pub author: DeviceId,
     pub hash: Digest,
     pub recipients: Vec<Fingerprint>,
 }
@@ -50,6 +52,8 @@ pub struct ApplyOutcome {
     pub inserted: usize,
     /// Objects already stored, or versions of records already deleted.
     pub skipped: usize,
+    /// Objects kept out of the graph for lack of proof or permission.
+    pub set_aside: usize,
 }
 
 /// Storage for Sync. Every method sees one consistent state.
@@ -71,161 +75,33 @@ pub trait SyncStore {
     /// their recipients, so it learns when it loses access.
     fn shared_records(&self, peer: &DeviceId) -> Result<BTreeSet<Id>, SyncError>;
 
-    /// Applies a batch verified with [`verify_batch`] in one transaction:
-    /// runs [`plan_apply`] inside it, deletes what each new deletion mark
-    /// deletes, stores the new versions and the blobs they need, and records
-    /// the batch's records as shared with `peer`. Nothing persists on error.
-    fn apply(&mut self, batch: Batch, peer: &DeviceId) -> Result<ApplyOutcome, SyncError>;
+    /// Every certificate and revocation stored, all verified.
+    fn statements(&self) -> Result<Statements, SyncError>;
+
+    /// Stores statements already verified. A certificate or revocation of the
+    /// same device and key that is stored stays as it is.
+    fn add_statements(&mut self, news: &Statements) -> Result<(), SyncError>;
+
+    /// Whether the object with this hash was set aside.
+    fn is_set_aside(&self, hash: &Digest) -> Result<bool, SyncError>;
+
+    /// Applies a batch verified with [`crate::verify_batch`] in one
+    /// transaction: runs [`crate::plan_apply`] inside it, deletes what each new
+    /// deletion mark deletes, stores the new versions and the blobs they need,
+    /// keeps the rest aside, and records what the plan says was exchanged as
+    /// shared with `peer`. Nothing persists on error.
+    fn apply(
+        &mut self,
+        batch: Batch,
+        peer: &DeviceId,
+        authority: &Authority,
+    ) -> Result<ApplyOutcome, SyncError>;
+
+    /// Decides again everything set aside, after `authority` changed.
+    fn reconsider(&mut self, authority: &Authority) -> Result<ApplyOutcome, SyncError>;
 
     /// Records that `records` were sent to `peer`.
     fn mark_shared(&mut self, peer: &DeviceId, records: &[Id]) -> Result<(), SyncError>;
-}
-
-/// Reads [`plan_apply`] needs, made inside the store's write transaction.
-pub trait StoreView {
-    /// The record and hash of a stored version.
-    fn version_meta(&self, id: &Id) -> Result<Option<(Id, Digest)>, SyncError>;
-
-    /// The hash of a record's deletion mark, if it was deleted.
-    fn deletion_hash(&self, record: &Id) -> Result<Option<Digest>, SyncError>;
-
-    fn has_blob(&self, hash: &Digest) -> Result<bool, SyncError>;
-}
-
-/// What a batch adds to a store.
-#[derive(Default)]
-pub struct ApplyPlan {
-    /// New deletion marks; each deletes its record's versions first.
-    pub deletions: Vec<Deletion>,
-    /// New versions, parents first.
-    pub versions: Vec<Version>,
-    /// Blobs of the new versions not stored yet, by hash.
-    pub blobs: BTreeMap<Digest, Vec<u8>>,
-    /// Objects already stored or versions of deleted records.
-    pub skipped: usize,
-}
-
-/// Checks a received batch without touching storage: fields, the signature
-/// of every object whose author this device knows (trusted or forgotten), that
-/// no id repeats with different bytes, and that every blob matches a hash a
-/// version names. An unknown author is not a reason to refuse: the batch comes
-/// from a trusted device, and the content is protected by its encryption.
-pub fn verify_batch(batch: &Batch, trust: &dyn TrustSource) -> Result<(), SyncError> {
-    let mut authors = HashMap::new();
-    let mut check_author = |author: DeviceId| -> Result<_, SyncError> {
-        if let Some(identity) = authors.get(&author) {
-            return Ok(*identity);
-        }
-        let identity = trust.lookup_history(author)?;
-        if identity.is_none() {
-            tracing::info!(
-                author = %author.as_bytes()[..4]
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>(),
-                "sync object from an author unknown here; signature not checked"
-            );
-        }
-        authors.insert(author, identity);
-        Ok(identity)
-    };
-    let mut records = HashSet::new();
-    for deletion in &batch.deletions {
-        deletion.verify_known(check_author(deletion.author)?.as_ref())?;
-        if !records.insert(deletion.record_id) {
-            return Err(SyncError::Collision);
-        }
-    }
-    let mut versions = HashSet::new();
-    let mut named = HashSet::new();
-    for version in &batch.versions {
-        version.verify_known(check_author(version.author)?.as_ref())?;
-        if !versions.insert(version.version_id) || records.contains(&version.record_id) {
-            return Err(SyncError::Collision);
-        }
-        named.extend(version.blobs().copied());
-    }
-    let mut blobs = HashSet::new();
-    for blob in &batch.blobs {
-        let hash = blob_hash(blob);
-        if !named.contains(&hash) || !blobs.insert(hash) {
-            return Err(SyncError::MissingBlob);
-        }
-    }
-    Ok(())
-}
-
-/// Decides what a verified batch adds to the store `view` reads.
-///
-/// A version of a deleted record is skipped, never stored: deleting for good
-/// means an old or offline edit cannot bring the record back. Parents must
-/// be stored or come earlier in the batch, from the same record; every blob a
-/// new version names must be stored or in the batch. An id stored with
-/// different signed bytes is a collision and rejects the batch.
-pub fn plan_apply(view: &dyn StoreView, batch: Batch) -> Result<ApplyPlan, SyncError> {
-    let Batch {
-        deletions,
-        versions,
-        blobs,
-    } = batch;
-    let mut plan = ApplyPlan::default();
-    let mut deleted = HashSet::new();
-    for deletion in deletions {
-        let hash = deletion.hash()?;
-        match view.deletion_hash(&deletion.record_id)? {
-            Some(stored) if stored == hash => plan.skipped += 1,
-            // Two devices deleting the same record sign different marks; the
-            // record is deleted either way.
-            Some(_) => plan.skipped += 1,
-            None => {
-                deleted.insert(deletion.record_id);
-                plan.deletions.push(deletion);
-            }
-        }
-    }
-    let mut offered: HashMap<Digest, Vec<u8>> = blobs
-        .into_iter()
-        .map(|blob| (blob_hash(&blob), blob))
-        .collect();
-    let mut planned: HashMap<Id, Id> = HashMap::new();
-    for version in versions {
-        if deleted.contains(&version.record_id) || view.deletion_hash(&version.record_id)?.is_some()
-        {
-            plan.skipped += 1;
-            continue;
-        }
-        let hash = version.hash()?;
-        if let Some((record, stored)) = view.version_meta(&version.version_id)? {
-            if record != version.record_id || stored != hash {
-                return Err(SyncError::Collision);
-            }
-            plan.skipped += 1;
-            continue;
-        }
-        for parent in &version.parents {
-            let record = match planned.get(parent) {
-                Some(record) => *record,
-                None => {
-                    view.version_meta(parent)?
-                        .ok_or(SyncError::MissingParent)?
-                        .0
-                }
-            };
-            if record != version.record_id {
-                return Err(SyncError::CrossRecordParent);
-            }
-        }
-        for hash in version.blobs() {
-            if plan.blobs.contains_key(hash) || view.has_blob(hash)? {
-                continue;
-            }
-            let blob = offered.remove(hash).ok_or(SyncError::MissingBlob)?;
-            plan.blobs.insert(*hash, blob);
-        }
-        planned.insert(version.version_id, version.record_id);
-        plan.versions.push(version);
-    }
-    Ok(plan)
 }
 
 /// What one peer may receive from an index: records whose head is encrypted
@@ -336,4 +212,33 @@ pub fn topological_order(versions: &BTreeMap<Id, VersionMeta>) -> Result<Vec<Id>
     } else {
         Err(SyncError::Cycle)
     }
+}
+
+/// Leaves out what a peer would only set aside: versions of a revoked device
+/// that no other device's version descends from, and its deletion marks.
+pub fn vouched(index: Index, authority: &Authority) -> Result<Index, SyncError> {
+    let versions: BTreeMap<Id, VersionMeta> = index
+        .versions
+        .into_iter()
+        .map(|meta| (meta.version_id, meta))
+        .collect();
+    let mut kept = HashSet::new();
+    for id in topological_order(&versions)?.iter().rev() {
+        let meta = versions.get(id).ok_or(SyncError::InvalidStore)?;
+        if kept.contains(id) || !authority.is_revoked(&meta.author) {
+            kept.insert(*id);
+            kept.extend(meta.parents.iter().copied());
+        }
+    }
+    Ok(Index {
+        versions: versions
+            .into_values()
+            .filter(|meta| kept.contains(&meta.version_id))
+            .collect(),
+        deletions: index
+            .deletions
+            .into_iter()
+            .filter(|mark| !authority.is_revoked(&mark.author))
+            .collect(),
+    })
 }

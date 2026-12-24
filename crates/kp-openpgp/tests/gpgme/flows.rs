@@ -286,3 +286,46 @@ fn cancelled_pinentry_is_reported_and_creates_nothing() {
     assert!(matches!(result, Err(Error::Canceled)), "{result:?}");
     assert!(keyring.list_keys().unwrap().is_empty());
 }
+
+/// What proves that a device holds a key: only that key, only that message.
+#[test]
+fn a_statement_verifies_only_with_its_key_and_its_exact_bytes() {
+    let ada = GnupgHome::new();
+    let keyring = ada.keyring();
+    let key = ada.create("Ada <ada@example.org>");
+    let other = ada.create("Eve <eve@example.org>");
+    let signature = keyring.sign_detached(&key, b"statement").unwrap();
+    let verify = |signer, message: &[u8], signature: &[u8]| {
+        keyring.verify_detached(signer, message, signature).unwrap()
+    };
+
+    assert!(verify(&key, b"statement", &signature));
+    assert!(!verify(&key, b"Statement", &signature));
+    assert!(!verify(&other, b"statement", &signature));
+    assert!(!verify(&key, b"statement", b"not a signature"));
+    assert!(!verify(&key, b"statement", &[]));
+    let twice = [signature.clone(), signature.clone()].concat();
+    assert!(!verify(&key, b"statement", &twice));
+
+    let friend = GnupgHome::new();
+    let unknown = friend
+        .keyring()
+        .verify_detached(&key, b"statement", &signature);
+    assert!(!unknown.unwrap(), "the public key is not there yet");
+    let armored = keyring.public_key_armored(&key).unwrap();
+    friend.keyring().import(armored.as_bytes()).unwrap();
+    assert!(
+        friend
+            .keyring()
+            .verify_detached(&key, b"statement", &signature)
+            .unwrap()
+    );
+    assert!(matches!(
+        friend.keyring().sign_detached(&key, b"statement"),
+        Err(Error::NoSecretMaterial(_))
+    ));
+
+    keyring.revoke_key(&key).unwrap();
+    assert!(keyring.is_revoked(&key).unwrap());
+    assert!(!verify(&key, b"statement", &signature));
+}

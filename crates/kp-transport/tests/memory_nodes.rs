@@ -20,8 +20,8 @@ fn sync_hello(codec: &mut SessionCodec, salt: u8) -> Vec<u8> {
             proto::MessageType::SyncHello,
             &proto::SyncHello {
                 device_id: bytes(32, salt.wrapping_add(1)),
-                known_object_count: u64::from(salt),
                 keys: vec![vec![0x64; 20]],
+                certificates: Vec::new(),
             },
         )
         .expect("valid SyncHello")

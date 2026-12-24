@@ -482,7 +482,7 @@ fn write_version(
             record_kind: RecordKind::Folder,
             record_id: id_bytes(folder.id.0),
             version_id: id_bytes(version.0),
-            parents: parents.iter().map(|parent| id_bytes(parent.0)).collect(),
+            parents: items::signed_parents(connection, parents)?,
             clock: Clock {
                 millis: clock.millis,
                 counter: clock.counter,

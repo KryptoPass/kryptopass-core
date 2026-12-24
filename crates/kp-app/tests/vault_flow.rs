@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kryptopass_app::{
-    VaultSession, candidates, catalog_records, credentials, qr_payload, summary_of,
+    KeyringTrust, VaultSession, candidates, catalog_records, certify_device, credentials,
+    qr_payload, revoke_device, summary_of,
 };
 use kryptopass_core::vault::{
     FolderContents, FolderEdit, IconChoice, ItemEdit, NewFolder, NewItem, Recipients,
@@ -24,7 +25,7 @@ use kryptopass_core::{
 use kryptopass_identity::{DeviceId, DeviceIdentity};
 use kryptopass_openpgp::Fingerprint;
 use kryptopass_store::{OpenIndex, SqliteStore};
-use kryptopass_sync::{Batch, SyncStore};
+use kryptopass_sync::{Authority, Batch, SyncStore};
 use support::GnupgHome;
 use tempfile::TempDir;
 
@@ -79,6 +80,26 @@ impl Device {
         SqliteStore::open_existing(self.path(), Arc::clone(&self.identity)).unwrap()
     }
 
+    fn sync_key(&self) -> kryptopass_sync::Fingerprint {
+        let hex = self.key.as_ref().as_bytes();
+        let bytes = hex
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        kryptopass_sync::Fingerprint::new(bytes).unwrap()
+    }
+
+    /// Certifies this device with its own key, as when Sync is turned on.
+    fn certify(&self) {
+        certify_device(
+            &self.home.keyring(),
+            &mut self.store(),
+            &self.identity,
+            &self.sync_key(),
+        )
+        .unwrap();
+    }
+
     fn recipients(&self) -> RecipientSet {
         RecipientSet::new(vec![KeyFingerprint::parse(self.key.as_ref()).unwrap()]).unwrap()
     }
@@ -129,8 +150,17 @@ fn text(content: &ItemContent, field: &str) -> String {
 
 /// Hands every object `from` holds to `to`, as a Sync session would.
 fn exchange(from: &Device, to: &Device) {
+    from.certify();
     let source = from.store();
     let mut target = to.store();
+    let trust = KeyringTrust::new(to.home.keyring(), Vec::new());
+    let news = source
+        .statements()
+        .unwrap()
+        .verified_news(&target.statements().unwrap(), &trust)
+        .unwrap();
+    target.add_statements(&news).unwrap();
+    let authority = Authority::new(&target.statements().unwrap(), &trust).unwrap();
     let index = source.index().unwrap();
     let mut pending: Vec<_> = index.versions.into_iter().collect();
     while !pending.is_empty() {
@@ -158,6 +188,7 @@ fn exchange(from: &Device, to: &Device) {
                         blobs,
                     },
                     &DeviceId::from_bytes([0x99; 32]),
+                    &authority,
                 )
                 .unwrap();
         }
@@ -173,6 +204,7 @@ fn exchange(from: &Device, to: &Device) {
                     ..Batch::default()
                 },
                 &DeviceId::from_bytes([0x99; 32]),
+                &authority,
             )
             .unwrap();
     }
@@ -327,10 +359,91 @@ fn deleting_for_good_leaves_only_a_mark_and_old_versions_cannot_return() {
                 blobs: vec![copy.1],
             },
             &DeviceId::from_bytes([0x99; 32]),
+            &Authority::default(),
         )
         .unwrap();
     assert_eq!(outcome.inserted, 0);
     assert_eq!(outcome.skipped, 1);
+}
+
+#[test]
+fn revoking_a_device_keeps_what_it_wrote_and_always_asks_for_the_passphrase() {
+    let laptop = Device::new();
+    let phone = second_device(&laptop);
+    let mut laptop_session = laptop.session();
+    let id = {
+        let mut session = phone.session();
+        phone.create(&mut session, "Correo", &[("password", "uno")])
+    };
+    exchange(&phone, &laptop);
+    laptop_session.vault_mut().reindex().unwrap();
+
+    // gpg-agent has the passphrase, and the person dismisses the prompt.
+    let script = laptop.home.path().join("pinentry.sh");
+    let answering = std::fs::read_to_string(&script).unwrap();
+    let revoke = || {
+        revoke_device(
+            &laptop.home.keyring(),
+            &mut laptop.store(),
+            phone.identity.device_id(),
+            &laptop.sync_key(),
+        )
+    };
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho OK\nwhile read -r line; do case \"$line\" in \
+         GETPIN*) echo 'ERR 83886179 Operation cancelled';; *) echo OK;; esac; done\n",
+    )
+    .unwrap();
+    assert!(revoke().is_err());
+    assert!(laptop.store().statements().unwrap().revocations.is_empty());
+
+    std::fs::write(&script, answering).unwrap();
+    revoke().unwrap();
+    laptop_session.vault_mut().reindex().unwrap();
+    let opened = laptop_session.vault().open_item(id).unwrap();
+    assert_eq!(text(&opened.content, "password"), "uno");
+    let written_here = laptop
+        .store()
+        .index()
+        .unwrap()
+        .versions
+        .iter()
+        .filter(|meta| meta.author == laptop.identity.device_id())
+        .count();
+    assert_eq!(written_here, 1, "signed again by the laptop");
+}
+
+#[test]
+fn an_item_another_device_deleted_is_restored_as_a_new_one() {
+    let laptop = Device::new();
+    let phone = second_device(&laptop);
+    let mut session = laptop.session();
+    let id = laptop.create(&mut session, "Correo", &[("password", "uno")]);
+    let mut other = phone.session();
+    exchange(&laptop, &phone);
+    other.vault_mut().reindex().unwrap();
+    other.vault_mut().remove_item(id, 0).unwrap();
+    exchange(&phone, &laptop);
+    session.vault_mut().reindex().unwrap();
+    assert!(session.vault().open_item(id).is_err());
+
+    let deleted = session.vault().deleted_elsewhere().unwrap();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].title, "Correo");
+    assert_eq!(
+        &deleted[0].deleted_by,
+        phone.identity.device_id().as_bytes()
+    );
+    let restored = session
+        .vault_mut()
+        .restore_deleted(deleted[0].version)
+        .unwrap();
+
+    assert_ne!(restored.id, id);
+    let opened = session.vault().open_item(restored.id).unwrap();
+    assert_eq!(text(&opened.content, "password"), "uno");
+    assert!(session.vault().deleted_elsewhere().unwrap().is_empty());
 }
 
 #[test]
@@ -405,24 +518,36 @@ fn another_device_with_the_key_reads_what_it_receives() {
 }
 
 #[test]
-fn without_the_key_an_item_is_kept_and_listed_as_unreadable() {
+fn an_item_for_a_key_nobody_accepted_waits_until_the_person_accepts_it() {
     let first = Device::new();
     let stranger = Device::new();
     let mut session = first.session();
     let id = first.create(&mut session, "Correo", &[("password", "uno")]);
     let mut other = stranger.session();
     exchange(&first, &stranger);
+    assert!(other.vault().opaque_items().unwrap().is_empty());
+    assert_eq!(stranger.store().object_count().unwrap(), 0);
 
+    let public = first.home.keyring().public_key_armored(&first.key).unwrap();
+    stranger.home.keyring().import(public.as_bytes()).unwrap();
+    let trust = KeyringTrust::new(stranger.home.keyring(), vec![first.sync_key()]);
+    let mut store = stranger.store();
+    let news = first
+        .store()
+        .statements()
+        .unwrap()
+        .verified_news(&store.statements().unwrap(), &trust)
+        .unwrap();
+    store.add_statements(&news).unwrap();
+    let authority = Authority::new(&store.statements().unwrap(), &trust).unwrap();
+    assert_eq!(store.reconsider(&authority).unwrap().inserted, 1);
+
+    // Still sealed: the secret key is not here.
     assert_eq!(other.vault_mut().reindex().unwrap(), 0);
     assert!(other.vault().list_items().unwrap().is_empty());
     let opaque = other.vault().opaque_items().unwrap();
     assert_eq!(opaque.len(), 1);
     assert_eq!(opaque[0].id, id);
-    assert_eq!(
-        stranger.store().object_count().unwrap(),
-        1,
-        "it still travels on"
-    );
 }
 
 #[test]

@@ -166,6 +166,8 @@ pub enum Change {
         items: Vec<AppendItem>,
         links: Vec<SecretLink>,
     },
+    /// Drops a kept version, restored or not wanted.
+    ForgetRecoverable(VersionId),
     /// Replaces the recipients of new items outside a folder with defaults;
     /// `None` clears them.
     SetDefaultRecipients(Option<RecipientSet>),
@@ -231,6 +233,20 @@ pub struct OpaqueItem {
     pub id: SecretId,
     /// Recipients of its newest head.
     pub recipients: RecipientSet,
+}
+
+/// A version of an item another device deleted, kept a while as it was.
+#[derive(Clone)]
+pub struct Recoverable {
+    pub version: VersionId,
+    pub item: SecretId,
+    /// The device that deleted it.
+    pub deleted_by: [u8; 32],
+    pub deleted_at_millis: u64,
+    pub recipients: RecipientSet,
+    /// The state and the content, encrypted to `recipients`.
+    pub state: Vec<u8>,
+    pub ciphertext: Vec<u8>,
 }
 
 /// The index of one key, ready to encrypt.
@@ -332,6 +348,9 @@ pub trait Store {
 
     /// Items with no current version this device can open.
     fn opaque_items(&self) -> Result<Vec<OpaqueItem>, StoreError>;
+
+    /// What other devices deleted and is still kept, newest first.
+    fn recoverable(&self) -> Result<Vec<Recoverable>, StoreError>;
 
     fn commit(&mut self, change: Change) -> Result<(), StoreError>;
 }

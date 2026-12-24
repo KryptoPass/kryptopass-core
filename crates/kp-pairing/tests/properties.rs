@@ -17,8 +17,8 @@ fn assert_failed_decode_preserves_receive_id(frame: &[u8]) {
                 proto::MessageType::SyncHello,
                 &proto::SyncHello {
                     device_id: vec![0x53; 32],
-                    known_object_count: 7,
                     keys: vec![vec![0x64; 20]],
+                    certificates: Vec::new(),
                 },
             )
             .expect("encode a valid successor frame with message ID one");

@@ -98,13 +98,21 @@ impl Fingerprint {
     }
 }
 
+/// The version a new one was based on. Naming its hash too makes signing a
+/// version vouch for its whole history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Parent {
+    pub version_id: Id,
+    pub object_hash: Digest,
+}
+
 /// The fields of a version before it is signed.
 #[derive(Clone)]
 pub struct VersionDraft {
     pub record_kind: RecordKind,
     pub record_id: Id,
     pub version_id: Id,
-    pub parents: Vec<Id>,
+    pub parents: Vec<Parent>,
     pub clock: Clock,
     pub recipients: Vec<Fingerprint>,
     /// The state encrypted to `recipients`.
@@ -121,8 +129,8 @@ pub struct Version {
     pub record_kind: RecordKind,
     pub record_id: Id,
     pub version_id: Id,
-    /// Unique, in ascending byte order.
-    pub parents: Vec<Id>,
+    /// Unique, in ascending order of id.
+    pub parents: Vec<Parent>,
     pub author: DeviceId,
     pub clock: Clock,
     /// Unique, in ascending byte order.
@@ -174,17 +182,6 @@ impl Version {
         Ok(version)
     }
 
-    /// Checks the fields, and the signature when the author's keys are known.
-    /// The author only orders history for Sync: what protects the content is
-    /// its OpenPGP encryption, and the batch arrives over an authenticated
-    /// session with a trusted device.
-    pub fn verify_known(&self, author: Option<&PublicIdentity>) -> Result<(), SyncError> {
-        match author {
-            Some(author) => self.verify(author),
-            None => self.validate(),
-        }
-    }
-
     /// Checks the fields and that `author` signed them.
     pub fn verify(&self, author: &PublicIdentity) -> Result<(), SyncError> {
         if author.validate().is_err() || author.device_id != self.author {
@@ -205,9 +202,11 @@ impl Version {
         bytes.u8(self.record_kind as u8);
         bytes.raw(&self.record_id);
         bytes.raw(&self.version_id);
-        bytes.list16(self.parents.iter().map(|id| id.as_slice()), |out, id| {
-            out.raw(id)
-        })?;
+        bytes.count16(self.parents.len())?;
+        for parent in &self.parents {
+            bytes.raw(&parent.version_id);
+            bytes.raw(&parent.object_hash);
+        }
         bytes.raw(self.author.as_bytes());
         bytes.clock(self.clock);
         bytes.list16(
@@ -244,9 +243,13 @@ impl Version {
         };
         if is_zero_id(&self.record_id)
             || is_zero_id(&self.version_id)
-            || self.parents.iter().any(is_zero_id)
-            || self.parents.contains(&self.version_id)
-            || !strictly_ascending(&self.parents)
+            || self.parents.iter().any(|parent| {
+                is_zero_id(&parent.version_id) || parent.version_id == self.version_id
+            })
+            || !self
+                .parents
+                .windows(2)
+                .all(|pair| pair[0].version_id < pair[1].version_id)
             || !strictly_ascending(&self.recipients)
             || !strictly_ascending(&self.attachments)
             || self.recipients.is_empty()
@@ -313,14 +316,6 @@ impl Deletion {
         };
         deletion.signature = author.sign(&deletion.canonical_bytes()?);
         Ok(deletion)
-    }
-
-    /// Like [`Version::verify_known`].
-    pub fn verify_known(&self, author: Option<&PublicIdentity>) -> Result<(), SyncError> {
-        match author {
-            Some(author) => self.verify(author),
-            None => self.validate(),
-        }
     }
 
     pub fn verify(&self, author: &PublicIdentity) -> Result<(), SyncError> {
@@ -396,10 +391,10 @@ fn strictly_ascending<T: Ord>(values: &[T]) -> bool {
 
 /// Big-endian canonical encoding: lists carry a `u16` count, fingerprints and
 /// optional hashes a `u8` length, the state a `u32` length.
-struct Canonical(Vec<u8>);
+pub(crate) struct Canonical(Vec<u8>);
 
 impl Canonical {
-    fn new(domain: &[u8]) -> Self {
+    pub(crate) fn new(domain: &[u8]) -> Self {
         let mut bytes = Vec::with_capacity(512);
         bytes.extend_from_slice(domain);
         bytes.extend_from_slice(&FORMAT.to_be_bytes());
@@ -410,7 +405,7 @@ impl Canonical {
         self.0.push(value);
     }
 
-    fn raw(&mut self, value: &[u8]) {
+    pub(crate) fn raw(&mut self, value: &[u8]) {
         self.0.extend_from_slice(value);
     }
 
@@ -419,7 +414,7 @@ impl Canonical {
         self.0.extend_from_slice(&clock.counter.to_be_bytes());
     }
 
-    fn bytes8(&mut self, value: &[u8]) {
+    pub(crate) fn bytes8(&mut self, value: &[u8]) {
         // Callers bound these to 32 bytes.
         self.0.push(value.len() as u8);
         self.0.extend_from_slice(value);
@@ -432,36 +427,34 @@ impl Canonical {
         Ok(())
     }
 
+    fn count16(&mut self, count: usize) -> Result<(), SyncError> {
+        let count = u16::try_from(count).map_err(|_| SyncError::LimitExceeded)?;
+        self.0.extend_from_slice(&count.to_be_bytes());
+        Ok(())
+    }
+
     fn list16<'a>(
         &mut self,
         items: impl ExactSizeIterator<Item = &'a [u8]>,
         mut write: impl FnMut(&mut Self, &'a [u8]),
     ) -> Result<(), SyncError> {
-        let count = u16::try_from(items.len()).map_err(|_| SyncError::LimitExceeded)?;
-        self.0.extend_from_slice(&count.to_be_bytes());
+        self.count16(items.len())?;
         for item in items {
             write(self, item);
         }
         Ok(())
     }
 
-    fn finish(self) -> Vec<u8> {
+    pub(crate) fn finish(self) -> Vec<u8> {
         self.0
     }
 }
 
-/// Author lookup backed by explicit pairing trust or the local device identity.
+/// The devices this one is paired with, and itself. It only says who may hold
+/// a session; who may write is [`crate::Authority`]'s to say.
 pub trait TrustSource {
     /// Returns the currently trusted public identity for `device_id`, if any.
     fn lookup(&self, device_id: DeviceId) -> Result<Option<PublicIdentity>, SyncError>;
-
-    /// Returns the key that signed already stored history. A source may keep the
-    /// public key of an author it no longer trusts, so old versions stay
-    /// verifiable; such an author never passes [`TrustSource::lookup`], so it
-    /// cannot sign or introduce anything new.
-    fn lookup_history(&self, device_id: DeviceId) -> Result<Option<PublicIdentity>, SyncError> {
-        self.lookup(device_id)
-    }
 }
 
 /// Reads only the remote identities explicitly authorized in the trust store.
@@ -473,33 +466,6 @@ impl<S: TrustStore + ?Sized> TrustSource for S {
             Err(TrustStoreError::UnknownOrRevokedPeer) => Ok(None),
             Err(_) => Err(SyncError::Storage),
         }
-    }
-}
-
-/// Trust adapter for local writes and explicitly trusted remote authors.
-///
-/// The local identity is supplied by the caller from its existing protected
-/// identity store. It is never inserted into or authorized by the peer store.
-pub struct LocalAndTrustedPeers<'a> {
-    local: PublicIdentity,
-    peers: &'a dyn TrustStore,
-}
-
-impl<'a> LocalAndTrustedPeers<'a> {
-    /// Combines the supplied local identity with the existing remote trust store.
-    pub fn new(local: &DeviceIdentity, peers: &'a dyn TrustStore) -> Result<Self, SyncError> {
-        let local = local.public_identity();
-        local.validate().map_err(|_| SyncError::InvalidSignature)?;
-        Ok(Self { local, peers })
-    }
-}
-
-impl TrustSource for LocalAndTrustedPeers<'_> {
-    fn lookup(&self, device_id: DeviceId) -> Result<Option<PublicIdentity>, SyncError> {
-        if device_id == self.local.device_id {
-            return Ok(Some(self.local));
-        }
-        self.peers.lookup(device_id)
     }
 }
 
@@ -530,8 +496,6 @@ pub enum SyncError {
     InvalidObject,
     /// A trusted identity did not authenticate the signature.
     InvalidSignature,
-    /// The author is not present in the applicable trust source.
-    UnknownAuthor,
     /// A referenced parent version is absent.
     MissingParent,
     /// A parent belongs to another record.
@@ -567,7 +531,6 @@ impl fmt::Display for SyncError {
             Self::InvalidStore => "sync store is invalid",
             Self::InvalidObject => "sync object is invalid",
             Self::InvalidSignature => "sync object signature is invalid",
-            Self::UnknownAuthor => "sync object author is not trusted",
             Self::MissingParent => "sync version parent is missing",
             Self::CrossRecordParent => "sync version parent belongs to another record",
             Self::Cycle => "sync version graph contains a cycle",

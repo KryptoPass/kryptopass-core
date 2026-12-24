@@ -19,6 +19,7 @@ enum MessageType {
   MESSAGE_TYPE_SYNC_CHUNK = 11;
   MESSAGE_TYPE_SYNC_COMMIT = 12;
   MESSAGE_TYPE_SYNC_ACK = 13;
+  MESSAGE_TYPE_SYNC_TRUST = 14;
   MESSAGE_TYPE_SESSION_HELLO = 19;
   MESSAGE_TYPE_SESSION_PING = 20;
   MESSAGE_TYPE_SESSION_PONG = 21;
@@ -94,8 +95,35 @@ message PairingAbort {
 // defined there, never these protobuf bytes.
 message SyncHello {
   bytes device_id = 1;             // 32 bytes
-  uint64 known_object_count = 2;   // versions and deletion marks stored
-  repeated bytes keys = 3;         // 1..32 OpenPGP fingerprints this side syncs with the peer, 20/32 bytes
+  repeated bytes keys = 2;         // 1..32 OpenPGP fingerprints this side syncs with the peer, 20/32 bytes
+  repeated DeviceCertificate certificates = 3; // the sender's own, 0..32, one per key
+}
+
+// "This device writes in the name of `key`": a detached OpenPGP signature by
+// `key` over the canonical bytes the contract defines.
+message DeviceCertificate {
+  bytes signing_public_key = 1;    // 32 bytes, Ed25519; the device id derives from it
+  bytes static_public_key = 2;     // 32 bytes, X25519
+  bytes key = 3;                   // primary fingerprint, 20/32 bytes
+  uint64 created_at_millis = 4;
+  bytes signature = 5;             // 1..8192 bytes
+}
+
+// `key` takes back what it certified about a device, for good.
+message DeviceRevocation {
+  bytes device_id = 1;             // 32 bytes
+  bytes key = 2;                   // primary fingerprint, 20/32 bytes
+  uint64 created_at_millis = 3;
+  bytes signature = 4;             // 1..8192 bytes
+}
+
+// Who wrote what the sender will offer, streamed in pages after SyncHello and
+// before the manifest. Each statement is verified by its own signature.
+message SyncTrust {
+  repeated DeviceCertificate certificates = 1; // at most 64 per page with the revocations
+  repeated DeviceRevocation revocations = 2;
+  uint32 page_index = 3;           // zero-based, consecutive
+  bool last_page = 4;              // true on the final page
 }
 
 // One head or deletion mark offered by the sender. A deletion has no version.
@@ -150,12 +178,18 @@ message SyncAck {
   AckStatus status = 2;
 }
 
+// The version another one was based on.
+message SyncParent {
+  bytes version_id = 1;            // 16 bytes
+  bytes object_hash = 2;           // 32 bytes
+}
+
 // An immutable signed version of an item or folder.
 message SyncVersion {
   uint32 record_kind = 1;                   // 1 item, 2 folder
   bytes record_id = 2;                      // 16 bytes
   bytes version_id = 3;                     // 16 bytes
-  repeated bytes parents = 4;               // 0..16 unique sorted 16-byte ids
+  repeated SyncParent parents = 4;          // 0..16, unique and sorted by version id
   bytes author = 5;                         // 32-byte device id
   uint64 clock_millis = 6;
   uint32 clock_counter = 7;

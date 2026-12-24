@@ -20,6 +20,12 @@ pub const MAX_FRAME_SIZE: usize = 64 * 1024;
 pub const MAX_PAIRING_INVITE_SIZE: usize = 512;
 /// Maximum encoded payload, leaving room for its envelope.
 pub const MAX_PAYLOAD_SIZE: usize = MAX_FRAME_SIZE - 64;
+
+/// Largest detached OpenPGP signature of a device certificate.
+const MAX_KEY_SIGNATURE_SIZE: usize = 8 * 1024;
+
+/// Most certificates and revocations in one `SyncTrust` page.
+pub const MAX_TRUST_PAGE_STATEMENTS: usize = 64;
 /// Most keys one device can declare in a `VaultKeys` message.
 pub const MAX_VAULT_KEYS: usize = 8;
 /// Maximum opaque bytes in one data chunk.
@@ -163,6 +169,7 @@ pub enum MessagePayload {
     SyncCommit(proto::SyncCommit),
     /// Synchronization acknowledgement.
     SyncAck(proto::SyncAck),
+    SyncTrust(proto::SyncTrust),
     /// Synthetic-only key-transfer offer; no production key operations.
     SyntheticKeyOffer(proto::SyntheticKeyOffer),
     /// Synthetic-only key-transfer decision; no production key operations.
@@ -216,6 +223,7 @@ impl MessagePayload {
             Self::SyncChunk(message) => message.encode_to_vec(),
             Self::SyncCommit(message) => message.encode_to_vec(),
             Self::SyncAck(message) => message.encode_to_vec(),
+            Self::SyncTrust(message) => message.encode_to_vec(),
             Self::SyntheticKeyOffer(message) => message.encode_to_vec(),
             Self::SyntheticKeyDecision(message) => message.encode_to_vec(),
             Self::SyntheticKeyChunk(message) => message.encode_to_vec(),
@@ -251,6 +259,7 @@ impl fmt::Debug for MessagePayload {
             Self::SyncChunk(_) => "SyncChunk",
             Self::SyncCommit(_) => "SyncCommit",
             Self::SyncAck(_) => "SyncAck",
+            Self::SyncTrust(_) => "SyncTrust",
             Self::SyntheticKeyOffer(_) => "SyntheticKeyOffer",
             Self::SyntheticKeyDecision(_) => "SyntheticKeyDecision",
             Self::SyntheticKeyChunk(_) => "SyntheticKeyChunk",
@@ -599,6 +608,7 @@ fn message_type_name(message_type: proto::MessageType) -> &'static str {
         Type::SyncChunk => "SyncChunk",
         Type::SyncCommit => "SyncCommit",
         Type::SyncAck => "SyncAck",
+        Type::SyncTrust => "SyncTrust",
         Type::SyntheticKeyOffer => "SyntheticKeyOffer",
         Type::SyntheticKeyDecision => "SyntheticKeyDecision",
         Type::SyntheticKeyChunk => "SyntheticKeyChunk",
@@ -665,6 +675,7 @@ fn decode_payload(type_value: i32, bytes: &[u8]) -> Result<MessagePayload, Proto
         Type::SyncChunk => decode!(proto::SyncChunk, SyncChunk, validate_sync_chunk),
         Type::SyncCommit => decode!(proto::SyncCommit, SyncCommit, validate_sync_commit),
         Type::SyncAck => decode!(proto::SyncAck, SyncAck, validate_sync_ack),
+        Type::SyncTrust => decode!(proto::SyncTrust, SyncTrust, validate_sync_trust),
         Type::SyntheticKeyOffer => decode!(
             proto::SyntheticKeyOffer,
             SyntheticKeyOffer,
@@ -1139,10 +1150,38 @@ fn validate_sync_hello(value: &proto::SyncHello) -> Result<(), ProtocolError> {
             });
         }
     }
-    if value.known_object_count > 1_000_000 {
-        return Err(ProtocolError::InvalidField {
-            field: "known_object_count",
-        });
+    if value.certificates.len() > 32 {
+        return Err(ProtocolError::FragmentLimitExceeded);
+    }
+    value.certificates.iter().try_for_each(validate_certificate)
+}
+
+fn validate_certificate(value: &proto::DeviceCertificate) -> Result<(), ProtocolError> {
+    require_id(&value.signing_public_key, 32, "signing_public_key")?;
+    require_id(&value.static_public_key, 32, "static_public_key")?;
+    require_fingerprint(&value.key)?;
+    validate_key_signature(&value.signature)
+}
+
+fn validate_key_signature(value: &[u8]) -> Result<(), ProtocolError> {
+    if value.is_empty() || value.len() > MAX_KEY_SIGNATURE_SIZE {
+        return Err(ProtocolError::InvalidField { field: "signature" });
+    }
+    Ok(())
+}
+
+fn validate_sync_trust(value: &proto::SyncTrust) -> Result<(), ProtocolError> {
+    if value.certificates.len() + value.revocations.len() > MAX_TRUST_PAGE_STATEMENTS {
+        return Err(ProtocolError::FragmentLimitExceeded);
+    }
+    value
+        .certificates
+        .iter()
+        .try_for_each(validate_certificate)?;
+    for revocation in &value.revocations {
+        require_id(&revocation.device_id, 32, "device_id")?;
+        require_fingerprint(&revocation.key)?;
+        validate_key_signature(&revocation.signature)?;
     }
     Ok(())
 }

@@ -4,7 +4,9 @@
 //! version (`versions` with its parents, recipients and attachments), the
 //! encrypted blobs they name, the deletion marks and which records were
 //! exchanged with each peer. It holds versions this device cannot open as
-//! they came. The local index is derived: `item_index` has the structure of
+//! they came. Beside it are the device certificates that say who may write,
+//! what arrived without that proof (`set_aside`, never shown nor offered) and
+//! what another device deleted lately (`recoverable`). The local index is derived: `item_index` has the structure of
 //! the versions this device opened, and `items` the head shown for each
 //! readable item with its local revision. Names, templates and icons are in
 //! no column: `sealed_index` keeps them as one OpenPGP message per key of
@@ -101,6 +103,48 @@ CREATE TABLE peer_records (
     record_id TEXT NOT NULL,
     PRIMARY KEY(peer, record_id)
 );
+-- Devices each OpenPGP key certified, and took back. Verified when stored.
+CREATE TABLE device_certificates (
+    device_id BLOB NOT NULL CHECK(typeof(device_id) = 'blob' AND length(device_id) = 32),
+    fingerprint TEXT NOT NULL CHECK(length(fingerprint) IN (40, 64)),
+    signing_key BLOB NOT NULL CHECK(typeof(signing_key) = 'blob' AND length(signing_key) = 32),
+    static_key BLOB NOT NULL CHECK(typeof(static_key) = 'blob' AND length(static_key) = 32),
+    created_at_millis INTEGER NOT NULL
+        CHECK(created_at_millis >= 0 AND typeof(created_at_millis) = 'integer'),
+    signature BLOB NOT NULL
+        CHECK(typeof(signature) = 'blob' AND length(signature) BETWEEN 1 AND 8192),
+    PRIMARY KEY(device_id, fingerprint)
+);
+CREATE TABLE device_revocations (
+    device_id BLOB NOT NULL CHECK(typeof(device_id) = 'blob' AND length(device_id) = 32),
+    fingerprint TEXT NOT NULL CHECK(length(fingerprint) IN (40, 64)),
+    created_at_millis INTEGER NOT NULL
+        CHECK(created_at_millis >= 0 AND typeof(created_at_millis) = 'integer'),
+    signature BLOB NOT NULL
+        CHECK(typeof(signature) = 'blob' AND length(signature) BETWEEN 1 AND 8192),
+    PRIMARY KEY(device_id, fingerprint)
+);
+-- Objects received without proof or permission: one encoded batch each, in
+-- order of arrival, with the peer that brought it.
+CREATE TABLE set_aside (
+    position INTEGER PRIMARY KEY NOT NULL,
+    hash BLOB NOT NULL UNIQUE CHECK(typeof(hash) = 'blob' AND length(hash) = 32),
+    record_id TEXT NOT NULL,
+    peer BLOB NOT NULL CHECK(typeof(peer) = 'blob' AND length(peer) = 32),
+    reason INTEGER NOT NULL CHECK(reason BETWEEN 1 AND 6),
+    object BLOB NOT NULL
+        CHECK(typeof(object) = 'blob' AND length(object) BETWEEN 1 AND 8388608)
+);
+-- Heads of records another device deleted, still encrypted. Local only.
+CREATE TABLE recoverable (
+    version_id TEXT PRIMARY KEY NOT NULL,
+    record_id TEXT NOT NULL,
+    deleted_by BLOB NOT NULL CHECK(typeof(deleted_by) = 'blob' AND length(deleted_by) = 32),
+    deleted_at_millis INTEGER NOT NULL
+        CHECK(deleted_at_millis >= 0 AND typeof(deleted_at_millis) = 'integer'),
+    object BLOB NOT NULL
+        CHECK(typeof(object) = 'blob' AND length(object) BETWEEN 1 AND 8388608)
+);
 -- The structure of folder versions this device opened.
 CREATE TABLE folder_index (
     version_id TEXT PRIMARY KEY NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
@@ -161,6 +205,7 @@ CREATE TABLE key_settings (
     fingerprint TEXT PRIMARY KEY NOT NULL CHECK(length(fingerprint) IN (40, 64)),
     forget_on_lock INTEGER NOT NULL CHECK(forget_on_lock IN (0, 1))
 );
+CREATE INDEX set_aside_by_record ON set_aside(record_id);
 CREATE INDEX folders_by_parent ON folders(parent_id);
 CREATE INDEX versions_by_record ON versions(record_id);
 CREATE INDEX versions_by_content ON versions(content_hash);
@@ -175,7 +220,7 @@ CREATE INDEX items_by_head ON items(head);
 ";
 
 /// One probe per table, so a damaged or foreign schema fails on open.
-const PROBES: [&str; 19] = [
+const PROBES: [&str; 23] = [
     "SELECT id, head, parent_id, sort_position FROM folders LIMIT 0",
     "SELECT folder_id, fingerprint FROM folder_recipients LIMIT 0",
     "SELECT id, png FROM entry_icon_assets LIMIT 0",
@@ -189,6 +234,13 @@ const PROBES: [&str; 19] = [
      FROM deletions LIMIT 0",
     "SELECT record_id, fingerprint FROM deletion_recipients LIMIT 0",
     "SELECT peer, record_id FROM peer_records LIMIT 0",
+    "SELECT device_id, fingerprint, signing_key, static_key, created_at_millis, signature \
+     FROM device_certificates LIMIT 0",
+    "SELECT device_id, fingerprint, created_at_millis, signature \
+     FROM device_revocations LIMIT 0",
+    "SELECT position, hash, record_id, peer, reason, object FROM set_aside LIMIT 0",
+    "SELECT version_id, record_id, deleted_by, deleted_at_millis, object \
+     FROM recoverable LIMIT 0",
     "SELECT version_id, parent FROM folder_index LIMIT 0",
     "SELECT version_id, fingerprint FROM folder_index_recipients LIMIT 0",
     "SELECT version_id, wanted_folder, folder_id, favorite, trashed, icon_asset_id \

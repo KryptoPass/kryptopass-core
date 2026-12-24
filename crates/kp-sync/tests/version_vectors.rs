@@ -6,8 +6,8 @@
 
 use kryptopass_identity::DeviceIdentity;
 use kryptopass_sync::{
-    Batch, Clock, Deletion, DeletionDraft, Fingerprint, RecordKind, Version, VersionDraft,
-    blob_hash, decode_batch, encode_batch,
+    Batch, Certificate, Clock, Deletion, DeletionDraft, Fingerprint, Parent, RecordKind,
+    Revocation, Version, VersionDraft, blob_hash, decode_batch, encode_batch,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -30,7 +30,16 @@ fn item_version() -> Version {
             record_kind: RecordKind::Item,
             record_id: [0xa1; 16],
             version_id: [0xb2; 16],
-            parents: vec![[0xc4; 16], [0xc3; 16]],
+            parents: vec![
+                Parent {
+                    version_id: [0xc4; 16],
+                    object_hash: [0xd4; 32],
+                },
+                Parent {
+                    version_id: [0xc3; 16],
+                    object_hash: [0xd3; 32],
+                },
+            ],
             clock: Clock {
                 millis: 1_790_000_000_123,
                 counter: 7,
@@ -120,6 +129,13 @@ fn vectors() -> Value {
             &mark.signature,
             mark.hash().expect("hash"),
         ),
+        // What the OpenPGP key signs; the signature itself is not reproducible.
+        "certificate": hex(&Certificate::message(&identity, &key(0xe1), 1_790_000_000_123)),
+        "revocation": hex(&Revocation::message(
+            &identity.device_id,
+            &key(0xe1),
+            1_790_000_000_456,
+        )),
         "batch": hex(&encode_batch(&batch).expect("encode")),
     })
 }
@@ -168,7 +184,10 @@ fn a_version_must_match_its_kind() {
     assert!(folder_with_content.canonical_bytes().is_err());
 
     let mut self_parent = item_version();
-    self_parent.parents = vec![self_parent.version_id];
+    self_parent.parents = vec![Parent {
+        version_id: self_parent.version_id,
+        object_hash: [1; 32],
+    }];
     assert!(self_parent.canonical_bytes().is_err());
 }
 
