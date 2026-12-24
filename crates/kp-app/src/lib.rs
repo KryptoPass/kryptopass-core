@@ -29,7 +29,7 @@ pub use error::AppError;
 pub use form::{Form, FormChoice, FormField, FormSection};
 pub use generator::{generate_for, settings_for};
 pub use import::{Adaptations, PreparedImport, importers, prepare_import, read_export};
-pub use login::{Candidate, Credentials, candidates, credentials};
+pub use login::{Candidate, Credentials, candidates, credentials, new_login, with_password};
 pub use search::{VaultSearchSource, catalog_records};
 pub use session::{AppVault, VaultSession};
 pub use summary::summary_of;

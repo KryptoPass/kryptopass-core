@@ -1,5 +1,5 @@
-//! Read access to the open vault for `org.kryptopass.Vault` (kp-bus): `Items`
-//! and `Fill`.
+//! The open vault for `org.kryptopass.Vault` (kp-bus): `Items`, `Fill` and
+//! `Save`.
 //!
 //! Runs on kp-bus's blocking threads, through a background view. Nothing is read while the vault is locked, and
 //! only login items (the fillable ones) expose fields to copy.
@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kryptopass_app::{AppVault, Candidate};
 use kryptopass_bus::{
-    FillAccount, FillField, FillValues, ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item,
-    SearchOptions, VaultError,
+    FillAccount, FillField, FillValues, ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item, KnownLogin,
+    SearchOptions, TypedLogin, VaultError,
 };
 use kryptopass_core::vault::ItemMeta;
 use kryptopass_core::{EntryIcon, FolderId, SecretId, SensitiveText};
@@ -19,13 +19,14 @@ use zeroize::Zeroizing;
 
 use crate::infrastructure::entry_icons;
 use crate::opened_logins::{self, OpenedLogin};
+use crate::saved_logins;
 use crate::search::{self, SearchScope};
 use crate::vault_access;
 
 #[derive(Default)]
 pub struct BusVault;
 
-fn open() -> Result<AppVault, VaultError> {
+pub(crate) fn open() -> Result<AppVault, VaultError> {
     if !search::is_unlocked() {
         return Err(VaultError::Locked);
     }
@@ -372,6 +373,14 @@ impl kryptopass_bus::Vault for BusVault {
             values.one_time_code = credentials.totp.and_then(|uri| totp_code(uri.as_str()));
         }
         Ok(values)
+    }
+
+    fn known_login(&self, login: &TypedLogin) -> Result<KnownLogin, VaultError> {
+        saved_logins::known(&open()?, login)
+    }
+
+    fn save_login(&self, login: &TypedLogin, known: &KnownLogin) -> Result<(), VaultError> {
+        saved_logins::save(login, known)
     }
 }
 

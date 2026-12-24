@@ -253,7 +253,7 @@ impl State {
     }
 
     /// Ends the current turn, waking whoever was waiting in it.
-    fn next_turn(&self, browser: Option<Identity>) -> u64 {
+    pub(crate) fn next_turn(&self, browser: Option<Identity>) -> u64 {
         let number = {
             let mut turn = self.turn();
             turn.number += 1;
@@ -272,11 +272,12 @@ impl State {
     }
 
     /// Whether a login is of the user the page shows. An account without a
-    /// user cannot tell.
+    /// user cannot tell. `alex` is not enough for `alex@example.org`: it may
+    /// be another account, and the user is not asked here.
     fn may_be(&self, id: &str, shown: &ShownUser) -> bool {
-        self.tickets()
-            .get(id)
-            .is_none_or(|ticket| ticket.user.is_empty() || shown.resembles(&ticket.user).is_some())
+        self.tickets().get(id).is_none_or(|ticket| {
+            ticket.user.is_empty() || shown.resembles(&ticket.user) == Some(Resemblance::Same)
+        })
     }
 
     /// Ends the turn if `browser` is the one asking.
@@ -357,9 +358,9 @@ struct Asking {
 }
 
 /// The native host that calls and the browser that started it.
-struct Client {
+pub(crate) struct Client {
     caller: Caller,
-    browser: Identity,
+    pub(crate) browser: Identity,
 }
 
 pub(crate) struct Fill {
@@ -403,7 +404,7 @@ impl Fill {
         let turn = self.shared.fill.next_turn(Some(client.browser.clone()));
         self.close_questions().await;
 
-        self.wait_unlocked(turn).await?;
+        self.shared.wait_unlocked(turn).await?;
         // The usual case, without opening every account of the site.
         if gesture == Gesture::Login
             && let Some(answer) = self
@@ -553,36 +554,6 @@ impl Fill {
     async fn close_questions(&self) {
         let host = self.shared.host.clone();
         blocking::unblock(move || host.close_questions()).await;
-    }
-
-    async fn wait_unlocked(&self, turn: u64) -> Result<(), Error> {
-        if !self.shared.is_locked() {
-            return Ok(());
-        }
-        self.shared.dispatch(Action::Unlock);
-        let give_up = Instant::now() + UNLOCK_TIMEOUT;
-        loop {
-            let changed = self.shared.fill.changed.listen();
-            self.shared.fill.check_turn(turn)?;
-            if !self.shared.is_locked() {
-                return Ok(());
-            }
-            let in_time = futures_lite::future::or(
-                async {
-                    changed.await;
-                    true
-                },
-                async {
-                    async_io::Timer::at(give_up).await;
-                    false
-                },
-            )
-            .await;
-            if !in_time {
-                tracing::info!(phase = "fill", reason = "still_locked", "fill abandoned");
-                return Err(cancelled());
-            }
-        }
     }
 
     /// Fills without asking the account of the user the page shows or, if it
@@ -805,8 +776,40 @@ impl Fill {
 }
 
 impl Shared {
+    /// Asks for the passphrase if needed. Fails if the user dismisses it or
+    /// `turn` passes to another.
+    pub(crate) async fn wait_unlocked(&self, turn: u64) -> Result<(), Error> {
+        if !self.is_locked() {
+            return Ok(());
+        }
+        self.dispatch(Action::Unlock);
+        let give_up = Instant::now() + UNLOCK_TIMEOUT;
+        loop {
+            let changed = self.fill.changed.listen();
+            self.fill.check_turn(turn)?;
+            if !self.is_locked() {
+                return Ok(());
+            }
+            let in_time = futures_lite::future::or(
+                async {
+                    changed.await;
+                    true
+                },
+                async {
+                    async_io::Timer::at(give_up).await;
+                    false
+                },
+            )
+            .await;
+            if !in_time {
+                tracing::info!(phase = "fill", reason = "still_locked", "unlock abandoned");
+                return Err(cancelled());
+            }
+        }
+    }
+
     /// The extension's native host and the supported browser that started it.
-    async fn browser(
+    pub(crate) async fn browser(
         &self,
         connection: &zbus::Connection,
         header: &Header<'_>,
@@ -845,7 +848,7 @@ fn pipe(bytes: Zeroizing<Vec<u8>>) -> Result<OwnedFd, Error> {
     Ok(OwnedFd::from(reader))
 }
 
-fn read_page(origin: &str) -> Result<Page, Error> {
+pub(crate) fn read_page(origin: &str) -> Result<Page, Error> {
     (origin.len() <= MAX_ORIGIN_BYTES)
         .then(|| Page::parse(origin))
         .flatten()

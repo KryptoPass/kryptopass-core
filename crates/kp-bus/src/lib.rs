@@ -13,6 +13,7 @@ mod caller;
 mod fill;
 mod items;
 mod policy;
+mod save;
 mod shown_user;
 
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ pub use fill::{
     FieldPlace, FillAccount, FillChoice, FillField, FillNotice, FillQuestion, FillValues,
 };
 pub use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
+pub use save::{KnownLogin, SaveAnswer, SaveQuestion, TypedLogin};
 
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{DeserializeDict, SerializeDict, Type, as_value};
@@ -71,6 +73,8 @@ pub enum Action {
     ShowApproval(String),
     /// A level-2 or level-3 permission was granted, revoked or cleared.
     GrantsChanged,
+    /// A login was saved from the browser: the list is out of date.
+    VaultChanged,
 }
 
 impl Action {
@@ -90,6 +94,7 @@ impl Action {
             Action::ApprovalsChanged => "approvalsChanged",
             Action::ShowApproval(_) => "showApproval",
             Action::GrantsChanged => "grantsChanged",
+            Action::VaultChanged => "vaultChanged",
         }
     }
 
@@ -127,9 +132,17 @@ pub trait Host: Send + Sync + 'static {
     fn fill_notice(&self, notice: FillNotice);
     /// Takes down the questions of `choose_account` that are on screen.
     fn close_questions(&self);
+    /// Asks whether to save a login the user has just typed; `None` if they
+    /// dismiss it. Blocks like `choose_account`.
+    fn offer_save(&self, question: &SaveQuestion) -> Option<SaveAnswer>;
+    /// Takes down the question of `offer_save`.
+    fn close_save_question(&self);
+    /// Tells the user that a login they chose to save was not.
+    fn save_failed(&self);
 }
 
-/// Read access to the open vault. Called on a blocking thread.
+/// The open vault: read access, and saving a login the user accepted. Called
+/// on a blocking thread.
 pub trait Vault: Send + Sync + 'static {
     /// Items whose title or indexed fields match `query`, best first; an
     /// empty query lists everything.
@@ -156,6 +169,12 @@ pub trait Vault: Send + Sync + 'static {
         closeness: Option<Closeness>,
         fields: &[FillField],
     ) -> Result<FillValues, VaultError>;
+    /// Compares what was typed with the signed content of the accounts of that
+    /// same site.
+    fn known_login(&self, login: &TypedLogin) -> Result<KnownLogin, VaultError>;
+    /// Writes it: a new item, or only the password of the one that `known`
+    /// names. Fails if the vault no longer matches `known`.
+    fn save_login(&self, login: &TypedLogin, known: &KnownLogin) -> Result<(), VaultError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,6 +333,8 @@ pub struct EntryGrant {
 pub struct Grants {
     /// Programs remembered for search access (`bus-grants-v1.json`).
     pub readers: Vec<String>,
+    /// Origins where saving a login is never offered, also remembered.
+    pub never_save: Vec<String>,
     /// Programs allowed to copy secrets from every entry until lock.
     pub all_entries: Vec<String>,
     /// Programs allowed to copy secrets from one entry until lock.
@@ -412,6 +433,7 @@ pub(crate) struct Shared {
     policy: Mutex<policy::Policy>,
     connection: OnceLock<zbus::Connection>,
     fill: fill::State,
+    save: save::State,
 }
 
 impl Shared {
@@ -603,6 +625,7 @@ impl Service {
             devices: Mutex::new(Vec::new()),
             connection: OnceLock::new(),
             fill: fill::State::new(fill_host, browsers),
+            save: save::State::default(),
         });
         let connection = zbus::blocking::connection::Builder::session()?
             .serve_at(
@@ -642,6 +665,12 @@ impl Service {
                     shared: shared.clone(),
                 },
             )?
+            .serve_at(
+                OBJECT_PATH,
+                save::Save {
+                    shared: shared.clone(),
+                },
+            )?
             .name(BUS_NAME)?
             .build()?;
         let _ = shared.connection.set(connection.inner().clone());
@@ -661,6 +690,8 @@ impl Service {
             };
             self.shared.fill.lock();
             self.shared.host.close_questions();
+            self.shared.save.end();
+            self.shared.host.close_save_question();
             tracing::info!(phase = "bus", had_pending, "bus grants cleared on lock");
             self.shared.dispatch(Action::GrantsChanged);
             if had_pending {
@@ -799,6 +830,15 @@ impl Service {
             .shared
             .policy()
             .revoke_all_entries(std::path::Path::new(program));
+        if removed {
+            self.shared.dispatch(Action::GrantsChanged);
+        }
+        removed
+    }
+
+    /// Offers again to save logins in a site.
+    pub fn revoke_never_save(&self, origin: &str) -> bool {
+        let removed = self.shared.policy().revoke_never_save(origin);
         if removed {
             self.shared.dispatch(Action::GrantsChanged);
         }

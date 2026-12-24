@@ -28,6 +28,8 @@ pub(crate) struct Policy {
     trusted: Vec<PathBuf>,
     grants_path: Option<PathBuf>,
     readers: BTreeSet<PathBuf>,
+    /// Origins whose logins are never offered to be saved.
+    never_save: BTreeSet<String>,
     program_secrets: BTreeSet<PathBuf>,
     /// `(program, item id)` → item title shown in the permissions settings.
     item_secrets: BTreeMap<(PathBuf, String), String>,
@@ -75,11 +77,12 @@ pub(crate) struct AllowedFill {
 
 impl Policy {
     pub(crate) fn new(trusted: Vec<PathBuf>, grants_path: Option<PathBuf>) -> Self {
-        let readers = grants_path.as_deref().map(load_readers).unwrap_or_default();
+        let (readers, never_save) = grants_path.as_deref().map(load).unwrap_or_default();
         Self {
             trusted,
             grants_path,
             readers,
+            never_save,
             ..Self::default()
         }
     }
@@ -90,8 +93,27 @@ impl Policy {
 
     pub(crate) fn allow_reader(&mut self, program: &Path) {
         if self.readers.insert(program.to_path_buf()) {
-            self.save_readers();
+            self.save();
         }
+    }
+
+    pub(crate) fn is_never_saved(&self, origin: &str) -> bool {
+        self.never_save.contains(origin)
+    }
+
+    pub(crate) fn never_save(&mut self, origin: &str) {
+        if self.never_save.insert(origin.to_owned()) {
+            self.save();
+        }
+    }
+
+    /// Offers to save in that site again.
+    pub(crate) fn revoke_never_save(&mut self, origin: &str) -> bool {
+        let removed = self.never_save.remove(origin);
+        if removed {
+            self.save();
+        }
+        removed
     }
 
     pub(crate) fn confirmation(&self, program: &Path) -> Option<CopyConfirmation> {
@@ -176,6 +198,7 @@ impl Policy {
         let path = |value: &PathBuf| value.to_string_lossy().into_owned();
         Grants {
             readers: self.readers.iter().map(path).collect(),
+            never_save: self.never_save.iter().cloned().collect(),
             all_entries: self.program_secrets.iter().map(path).collect(),
             entries: self
                 .item_secrets
@@ -197,7 +220,7 @@ impl Policy {
     pub(crate) fn revoke_reader(&mut self, program: &Path) -> bool {
         let removed = self.readers.remove(program);
         if removed {
-            self.save_readers();
+            self.save();
         }
         removed
     }
@@ -232,7 +255,7 @@ impl Policy {
         self.next_id.to_string()
     }
 
-    fn save_readers(&self) {
+    fn save(&self) {
         let Some(path) = &self.grants_path else {
             return;
         };
@@ -241,7 +264,8 @@ impl Policy {
             .iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        let text = serde_json::json!({ "v": 1, "readers": readers }).to_string();
+        let text = serde_json::json!({ "v": 1, "readers": readers, "neverSave": self.never_save })
+            .to_string();
         let temporary = path.with_extension("tmp");
         let result =
             std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path));
@@ -251,19 +275,26 @@ impl Policy {
     }
 }
 
-fn load_readers(path: &Path) -> BTreeSet<PathBuf> {
+/// Remembered readers and the sites whose logins are never saved.
+fn load(path: &Path) -> (BTreeSet<PathBuf>, BTreeSet<String>) {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return BTreeSet::new();
+        return Default::default();
     };
     let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    value["readers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|reader| reader.as_str())
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .collect()
+    let texts = |key: &str| {
+        value[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|text| text.as_str())
+    };
+    (
+        texts("readers")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .collect(),
+        texts("neverSave").map(str::to_owned).collect(),
+    )
 }
 
 pub(crate) fn now() -> i64 {

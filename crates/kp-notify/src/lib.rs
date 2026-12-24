@@ -17,18 +17,20 @@ use zbus::{MatchRule, MessageStream};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-/// How long the server shows it.
+/// How long the server shows it, unless the notice says otherwise.
 const SHOWN: Duration = Duration::from_secs(20);
 /// Some servers never say that a notification expired, for example while they
-/// are silenced: stop waiting a little later on our own.
-const PATIENCE: Duration = Duration::from_secs(25);
+/// are silenced: stop waiting this much later on our own.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What to show. Buttons are `(key, label)`; the key comes back when pressed.
 #[derive(Debug, Clone, Default)]
 pub struct Notice {
     pub title: String,
+    /// Plain text: it is escaped for servers that read markup.
     pub body: String,
     pub buttons: Vec<(String, String)>,
+    pub shown: Option<Duration>,
 }
 
 /// Shows notifications in the name of one application.
@@ -76,7 +78,7 @@ impl Notifier {
         let id = self.show(notice).await?;
         self.shown().push(id);
         let answer = futures_lite::future::or(wait(signals, id), async {
-            async_io::Timer::after(PATIENCE).await;
+            async_io::Timer::after(notice.shown.unwrap_or(SHOWN) + PATIENCE).await;
             Ok(None)
         })
         .await;
@@ -111,10 +113,10 @@ impl Notifier {
                     0_u32,
                     self.app_id.as_str(),
                     notice.title.as_str(),
-                    notice.body.as_str(),
+                    escape(&notice.body),
                     actions,
                     hints,
-                    i32::try_from(SHOWN.as_millis()).unwrap_or(i32::MAX),
+                    i32::try_from(notice.shown.unwrap_or(SHOWN).as_millis()).unwrap_or(i32::MAX),
                 ),
             )
             .await?;
@@ -133,6 +135,12 @@ impl Notifier {
     fn shown(&self) -> MutexGuard<'_, Vec<u32>> {
         self.shown.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 async fn wait(mut signals: MessageStream, id: u32) -> zbus::Result<Option<String>> {

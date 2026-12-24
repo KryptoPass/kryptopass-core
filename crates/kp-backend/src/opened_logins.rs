@@ -20,6 +20,7 @@ const WORKERS: usize = 4;
 
 pub(crate) struct OpenedLogin {
     pub(crate) username: Option<SensitiveText>,
+    pub(crate) email: Option<SensitiveText>,
     pub(crate) urls: Vec<SensitiveText>,
 }
 
@@ -104,6 +105,7 @@ fn open(
         .ok()?;
     let login = Arc::new(OpenedLogin {
         username: credentials.username,
+        email: credentials.email,
         urls: credentials.urls,
     });
     let mut opened = opened();
