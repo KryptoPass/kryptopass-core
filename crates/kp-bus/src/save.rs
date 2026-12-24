@@ -11,8 +11,7 @@
 use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kryptopass_process::Identity;
@@ -52,6 +51,8 @@ pub enum KnownLogin {
 /// A question for the user; never the password.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SaveQuestion {
+    /// Grows with each question.
+    pub number: u64,
     /// Host of the page, as the browser reports it.
     pub site: String,
     pub user: String,
@@ -68,34 +69,38 @@ pub enum SaveAnswer {
     Never,
 }
 
-/// The one offer that may be on screen.
+/// The one offer that may be on screen, and whose it is. Offers are numbered,
+/// so that a late step of an old one never touches the next.
 #[derive(Default)]
-pub(crate) struct State {
-    number: AtomicU64,
-    browser: Mutex<Option<Identity>>,
-}
+pub(crate) struct State(Mutex<(u64, Option<Identity>)>);
 
 impl State {
+    fn current(&self) -> MutexGuard<'_, (u64, Option<Identity>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn next(&self, browser: Option<Identity>) -> u64 {
-        *self.browser.lock().unwrap_or_else(PoisonError::into_inner) = browser;
-        self.number.fetch_add(1, Ordering::AcqRel) + 1
+        let mut current = self.current();
+        *current = (current.0 + 1, browser);
+        current.0
     }
 
     fn is_current(&self, number: u64) -> bool {
-        self.number.load(Ordering::Acquire) == number
+        self.current().0 == number
     }
 
-    /// Forgets the offer on screen.
-    pub(crate) fn end(&self) {
-        self.next(None);
+    /// Forgets the offer; the number that follows it comes back.
+    pub(crate) fn end(&self) -> u64 {
+        self.next(None)
     }
 
-    fn is_from(&self, browser: &Identity) -> bool {
-        self.browser
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            == Some(browser)
+    /// The same, only if it is of `browser`.
+    fn end_of(&self, browser: &Identity) -> Option<u64> {
+        let mut current = self.current();
+        (current.1.as_ref() == Some(browser)).then(|| {
+            *current = (current.0 + 1, None);
+            current.0
+        })
     }
 }
 
@@ -148,9 +153,8 @@ impl Save {
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> Result<(), Error> {
         let client = self.shared.browser(connection, &header).await?;
-        if self.shared.save.is_from(&client.browser) {
-            self.shared.save.end();
-            self.shared.close_save_question().await;
+        if let Some(next) = self.shared.save.end_of(&client.browser) {
+            self.shared.close_save_questions(next).await;
             tracing::info!(phase = "save", reason = "withdrawn", "login not saved");
         }
         Ok(())
@@ -158,13 +162,13 @@ impl Save {
 }
 
 impl Shared {
-    async fn close_save_question(&self) {
+    async fn close_save_questions(&self, before: u64) {
         let host = self.host.clone();
-        blocking::unblock(move || host.close_save_question()).await;
+        blocking::unblock(move || host.close_save_questions(before)).await;
     }
 
     async fn offer(self: Arc<Self>, number: u64, login: Arc<TypedLogin>) {
-        self.close_save_question().await;
+        self.close_save_questions(number).await;
         let known = if self.is_locked() {
             None
         } else {
@@ -184,15 +188,13 @@ impl Shared {
             return;
         }
         let question = SaveQuestion {
+            number,
             site: login.page.address(),
             user: login.user.clone(),
             known: known.clone(),
         };
         let host = self.host.clone();
         let answer = blocking::unblock(move || host.offer_save(&question)).await;
-        if !self.save.is_current(number) {
-            return;
-        }
         tracing::info!(phase = "save", ?answer, "save answered");
         match answer {
             Some(SaveAnswer::Save) => {}
@@ -203,8 +205,9 @@ impl Shared {
             }
             Some(SaveAnswer::Later) | None => return,
         }
-        // From here the user expects it saved: whatever happens, say so.
-        match self.write(number, &login, known).await {
+        // From here the user expects it saved, whatever the page does next; if
+        // it is not, say so.
+        match self.write(&login, known).await {
             Ok(true) => self.dispatch(Action::VaultChanged),
             Ok(false) => {}
             Err(error) => {
@@ -218,7 +221,6 @@ impl Shared {
     /// False if it was already saved.
     async fn write(
         &self,
-        number: u64,
         login: &Arc<TypedLogin>,
         known: Option<KnownLogin>,
     ) -> Result<bool, Error> {
@@ -230,9 +232,6 @@ impl Shared {
                 self.known_login(login).await?
             }
         };
-        if !self.save.is_current(number) {
-            return Err(Error::Denied("cancelled".into()));
-        }
         match known {
             KnownLogin::Saved => return Ok(false),
             KnownLogin::Several => return Err(Error::Busy("accounts".into())),

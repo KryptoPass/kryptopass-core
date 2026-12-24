@@ -135,8 +135,9 @@ pub trait Host: Send + Sync + 'static {
     /// Asks whether to save a login the user has just typed; `None` if they
     /// dismiss it. Blocks like `choose_account`.
     fn offer_save(&self, question: &SaveQuestion) -> Option<SaveAnswer>;
-    /// Takes down the question of `offer_save`.
-    fn close_save_question(&self);
+    /// Takes down the questions of `offer_save` with a lower number, also one
+    /// that is about to be shown.
+    fn close_save_questions(&self, before: u64);
     /// Tells the user that a login they chose to save was not.
     fn save_failed(&self);
 }
@@ -690,8 +691,8 @@ impl Service {
             };
             self.shared.fill.lock();
             self.shared.host.close_questions();
-            self.shared.save.end();
-            self.shared.host.close_save_question();
+            let next = self.shared.save.end();
+            self.shared.host.close_save_questions(next);
             tracing::info!(phase = "bus", had_pending, "bus grants cleared on lock");
             self.shared.dispatch(Action::GrantsChanged);
             if had_pending {
