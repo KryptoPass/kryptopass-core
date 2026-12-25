@@ -87,6 +87,33 @@ impl KeyCache {
         failure.map_or(Ok(()), |error| Err(error.into()))
     }
 
+    /// Makes gpg-agent forget every key, SSH ones included, so that no other
+    /// passphrase can open the one asked for next.
+    pub fn forget_all(&self) -> Result<(), ForgetError> {
+        let cached = match self.agent.all_cached() {
+            Ok(cached) => cached,
+            Err(AgentCacheError::NotRunning) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if cached.is_empty() {
+            return Ok(());
+        }
+        let cached: Vec<&str> = cached.iter().map(Keygrip::as_str).collect();
+        self.forget(&cached)
+    }
+
+    /// Whether every one of these keys that gpg-agent has needs a passphrase.
+    /// A card asks for its PIN by its own rules and does not count.
+    pub fn need_passphrase<S: AsRef<str>>(&self, keygrips: &[S]) -> Result<bool, AgentCacheError> {
+        for keygrip in keygrips {
+            let keygrip = Keygrip::parse(keygrip.as_ref())?;
+            if self.agent.needs_passphrase(&keygrip)? == Some(false) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether the passphrase is gone, trying twice: another program may use
     /// the key in between.
     fn forget_one(&self, keygrip: &Keygrip) -> Result<bool, AgentCacheError> {

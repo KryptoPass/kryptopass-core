@@ -194,6 +194,42 @@ impl Agent {
         }
     }
 
+    /// The keygrips of every key whose passphrase is cached, SSH ones included.
+    ///
+    /// This restarts the idle time of all of them: only for forgetting them.
+    pub fn all_cached(&self) -> Result<Vec<Keygrip>, AgentCacheError> {
+        let lines = match self.request("KEYINFO --list") {
+            Ok(lines) => lines,
+            Err(AgentCacheError::NotFound) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut cached = Vec::new();
+        for line in &lines {
+            let Some(grip) = line.split_whitespace().nth(1) else {
+                continue;
+            };
+            let keygrip = Keygrip::parse(grip)?;
+            if parse_cached(line, &keygrip) == Some(true) {
+                cached.push(keygrip);
+            }
+        }
+        Ok(cached)
+    }
+
+    /// Whether using one key needs a passphrase: `None` when the agent does not
+    /// have it, `Some(false)` for a key without one or on a card.
+    pub fn needs_passphrase(&self, keygrip: &Keygrip) -> Result<Option<bool>, AgentCacheError> {
+        match self.request(&format!("KEYINFO {keygrip}")) {
+            Ok(lines) => lines
+                .iter()
+                .find_map(|line| parse_protected(line, keygrip))
+                .map(Some)
+                .ok_or(AgentCacheError::Protocol),
+            Err(AgentCacheError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Sends one command and returns its `S` lines.
     fn request(&self, command: &str) -> Result<Vec<String>, AgentCacheError> {
         let mut stream = self.connect()?;
@@ -274,6 +310,17 @@ fn parse_cached(line: &str, keygrip: &Keygrip) -> Option<bool> {
         return None;
     }
     fields.nth(3).map(|cached| cached == "1")
+}
+
+/// Whether the `KEYINFO` line of `keygrip` tells of a key on disk (`D`) that a
+/// passphrase protects. Only `C` means that none does.
+fn parse_protected(line: &str, keygrip: &Keygrip) -> Option<bool> {
+    let mut fields = line.split_whitespace();
+    if fields.next() != Some("KEYINFO") || fields.next() != Some(keygrip.as_str()) {
+        return None;
+    }
+    let on_disk = fields.next()? == "D";
+    fields.nth(3).map(|protection| on_disk && protection != "C")
 }
 
 /// No socket, or one nobody listens on, means there is no agent.

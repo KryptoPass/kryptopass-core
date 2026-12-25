@@ -1,5 +1,9 @@
 //! GPGME adapter for the user's normal GnuPG keyring.
 
+use std::ffi::CStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::{Result, bail};
 use gpgme::{Context, EncryptFlags, Key, PinentryMode, Protocol};
 use kryptopass_core::{KeyFingerprint, MAX_CONTENT_BYTES, RecipientSet};
@@ -59,6 +63,63 @@ impl GnuPgOpenPgp {
         ciphertext: &[u8],
         recipients: &[KeyFingerprint],
     ) -> Result<SensitiveBytes> {
+        self.decrypt_unlock_watched(ciphertext, recipients)
+            .map(|(plaintext, _)| plaintext)
+    }
+
+    /// Like [`Self::decrypt_unlock`], but the person is asked even when
+    /// gpg-agent could open it silently: they locked the vault themselves.
+    ///
+    /// Forgetting the vault key is not enough. gpg-agent also tries the last
+    /// passphrase it used on any other key, so when it opens without asking,
+    /// that result is dropped, every key is forgotten and it is tried again.
+    /// A key left to GnuPG in the settings keeps GnuPG's rules.
+    pub fn decrypt_unlock_asking(
+        &self,
+        ciphertext: &[u8],
+        recipients: &[KeyFingerprint],
+    ) -> Result<SensitiveBytes> {
+        if crate::key_times::left_to_gnupg(recipients) {
+            tracing::info!(phase = "unlock", "GnuPG decides whether to ask");
+            return self.decrypt_unlock(ciphertext, recipients);
+        }
+        let keygrips = self.keygrips(recipients)?;
+        let cache = kryptopass_keystate::KeyCache::open(None)?;
+        // Not fatal: what counts is whether GnuPG asks.
+        if let Err(error) = cache.forget(&keygrips) {
+            tracing::warn!(phase = "unlock", %error, "the vault key may still be cached");
+        }
+        let (plaintext, asked) = self.decrypt_unlock_watched(ciphertext, recipients)?;
+        if asked {
+            tracing::info!(phase = "unlock", attempt = 1, "GnuPG asked");
+            return Ok(plaintext);
+        }
+        if !cache.need_passphrase(&keygrips)? {
+            tracing::info!(phase = "unlock", "the key has no passphrase to ask for");
+            return Ok(plaintext);
+        }
+        drop(plaintext);
+        tracing::info!(
+            phase = "unlock",
+            "another cached passphrase opened the vault; forgetting all keys"
+        );
+        if let Err(error) = cache.forget_all() {
+            tracing::warn!(phase = "unlock", %error, "some keys may still be cached");
+        }
+        let (plaintext, asked) = self.decrypt_unlock_watched(ciphertext, recipients)?;
+        if !asked {
+            bail!("GnuPG opened the vault without asking for the passphrase");
+        }
+        tracing::info!(phase = "unlock", attempt = 2, "GnuPG asked");
+        Ok(plaintext)
+    }
+
+    /// Decrypts and tells whether GnuPG opened a pinentry for it.
+    fn decrypt_unlock_watched(
+        &self,
+        ciphertext: &[u8],
+        recipients: &[KeyFingerprint],
+    ) -> Result<(SensitiveBytes, bool)> {
         let keygrips = self.keygrips(recipients).unwrap_or_default();
         let token = crate::infrastructure::approvals::begin_token(
             keygrips,
@@ -68,13 +129,31 @@ impl GnuPgOpenPgp {
         let _wrapper = token
             .as_ref()
             .and_then(|token| EngineWrapper::install(&mut context, token.value()).ok());
-        decrypt_bounded_in_context(
-            &mut context,
-            ciphertext,
-            MAX_INDEX_BYTES,
-            MAX_INDEX_BYTES,
-            None,
-        )
+        // Without this GPGME only reports a few statuses.
+        context
+            .set_flag("full-status", "1")
+            .map_err(|_| anyhow::anyhow!("GPGME cannot report what GnuPG does"))?;
+        let asked = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&asked);
+        let plaintext = context.with_status_handler(
+            // gpgme 0.11 hands over the keyword and its arguments swapped.
+            move |first: Option<&CStr>, second: Option<&CStr>| {
+                if [first, second].contains(&Some(c"PINENTRY_LAUNCHED")) {
+                    seen.store(true, Ordering::Relaxed);
+                }
+                Ok(())
+            },
+            |context| {
+                decrypt_bounded_in_context(
+                    context,
+                    ciphertext,
+                    MAX_INDEX_BYTES,
+                    MAX_INDEX_BYTES,
+                    None,
+                )
+            },
+        )?;
+        Ok((plaintext, asked.load(Ordering::Relaxed)))
     }
 
     /// Keygrips of every subkey of `fingerprints`, without asking for a
