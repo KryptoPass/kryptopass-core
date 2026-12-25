@@ -672,6 +672,10 @@ impl Service {
                     shared: shared.clone(),
                 },
             )?
+            // zbus lets any program take the name by default: it would receive
+            // the logins browsers offer to save.
+            .allow_name_replacements(false)
+            .replace_existing_names(false)
             .name(BUS_NAME)?
             .build()?;
         let _ = shared.connection.set(connection.inner().clone());
