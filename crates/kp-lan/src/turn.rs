@@ -6,15 +6,16 @@ use std::{
 
 use futures_util::StreamExt;
 use reqwest::{
-    Client, StatusCode,
+    StatusCode,
     header::{ACCEPT, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE},
-    redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
+use crate::outbound::http_client;
 use crate::{IceServerConfig, LanError};
+use kryptopass_net::NetworkPolicyGuard;
 
 const BROKER_ENDPOINT: &str = "/kp/turn/v1/credentials";
 const BROKER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -106,11 +107,12 @@ pub(crate) async fn probe_credentials<F>(
     origin: &str,
     device_id: [u8; 32],
     signer: F,
+    guard: &NetworkPolicyGuard,
 ) -> Result<(), BrokerFailure>
 where
     F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
 {
-    request_credentials(origin, device_id, signer)
+    request_credentials(origin, device_id, signer, guard)
         .await
         .map(|_| ())
 }
@@ -125,11 +127,12 @@ pub(super) async fn fetch_credentials<F>(
     origin: &str,
     device_id: [u8; 32],
     signer: F,
+    guard: &NetworkPolicyGuard,
 ) -> Result<Vec<IceServerConfig>, LanError>
 where
     F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
 {
-    request_credentials(origin, device_id, signer)
+    request_credentials(origin, device_id, signer, guard)
         .await
         .map_err(|failure| {
             match failure {
@@ -148,6 +151,7 @@ async fn request_credentials<F>(
     origin: &str,
     device_id: [u8; 32],
     signer: F,
+    guard: &NetworkPolicyGuard,
 ) -> Result<Vec<IceServerConfig>, BrokerFailure>
 where
     F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
@@ -187,13 +191,7 @@ where
         return Err(INVALID);
     }
 
-    let client = Client::builder()
-        .connect_timeout(BROKER_TIMEOUT)
-        .timeout(BROKER_TIMEOUT)
-        .redirect(Policy::none())
-        .no_proxy()
-        .build()
-        .map_err(|_| INVALID)?;
+    let client = http_client(BROKER_TIMEOUT, guard).map_err(|_| INVALID)?;
     let response = client
         .post(format!("{origin}{BROKER_ENDPOINT}"))
         .header(CONTENT_TYPE, "application/json")

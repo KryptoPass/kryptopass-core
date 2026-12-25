@@ -178,6 +178,11 @@ pub trait RouteSnapshotSource: Send + Sync {
         Err(NetworkPolicyError::VpnUnverifiable)
     }
 
+    /// The local address the system gives to its default Internet route.
+    fn internet_source(&self) -> Result<IpAddr, NetworkPolicyError> {
+        Err(NetworkPolicyError::VpnUnverifiable)
+    }
+
     /// Whether `source` is assigned to a VPN tunnel interface.
     fn address_uses_tunnel(&self, _source: IpAddr) -> Result<bool, NetworkPolicyError> {
         Err(NetworkPolicyError::VpnUnverifiable)
@@ -264,6 +269,18 @@ impl NetworkPolicyGuard {
             _ => {}
         }
         self.ensure_current()
+    }
+
+    /// The address every Internet socket must be bound to: the tunnel's when a
+    /// VPN is required, since the other address family may go around it.
+    /// `None` leaves the choice to the system.
+    pub fn internet_bind_address(&self) -> Result<Option<IpAddr>, NetworkPolicyError> {
+        if !self.policy.vpn_only {
+            return Ok(None);
+        }
+        let source = self.source.internet_source()?;
+        self.ensure_internet_source(source)?;
+        Ok(Some(source))
     }
 
     /// Confirm that a connected Internet socket's local address is on a VPN
@@ -369,16 +386,19 @@ impl RouteSnapshotSource for SystemRouteSnapshot {
     }
 
     fn internet_route_uses_tunnel(&self) -> Result<bool, NetworkPolicyError> {
-        // Internet sockets bind to the relay route's source address, which is
-        // IPv4 on dual-stack hosts whenever an IPv4 default route exists.
-        let source = route_source_address(IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 1)))
+        self.address_uses_tunnel(self.internet_source()?)
+    }
+
+    fn internet_source(&self) -> Result<IpAddr, NetworkPolicyError> {
+        // IPv4 whenever it has a default route. With a VPN required, sockets
+        // bind to this address, so the other family is never used.
+        route_source_address(IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 1)))
             .or_else(|_| {
                 route_source_address(IpAddr::V6(std::net::Ipv6Addr::new(
                     0x2001, 0xdb8, 0, 0, 0, 0, 0, 1,
                 )))
             })
-            .map_err(|_| NetworkPolicyError::RouteSnapshotUnavailable)?;
-        self.address_uses_tunnel(source)
+            .map_err(|_| NetworkPolicyError::RouteSnapshotUnavailable)
     }
 
     fn address_uses_tunnel(&self, source: IpAddr) -> Result<bool, NetworkPolicyError> {

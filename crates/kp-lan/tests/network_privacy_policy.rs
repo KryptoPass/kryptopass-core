@@ -294,6 +294,41 @@ fn network_privacy_unavailable_route_snapshot_does_not_allow_follow_system_use()
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
 }
 
+/// IPv4 through a tunnel and IPv6 straight out, as a VPN without IPv6 leaves it.
+struct LeakySource;
+
+impl RouteSnapshotSource for LeakySource {
+    fn snapshot(&self) -> Result<NetworkRouteSnapshot, NetworkPolicyError> {
+        Ok(NetworkRouteSnapshot::from_generation(1))
+    }
+
+    fn internet_source(&self) -> Result<IpAddr, NetworkPolicyError> {
+        Ok(IpAddr::from([10, 2, 0, 2]))
+    }
+
+    fn address_uses_tunnel(&self, source: IpAddr) -> Result<bool, NetworkPolicyError> {
+        Ok(source.is_ipv4())
+    }
+}
+
+#[test]
+fn only_through_a_vpn_binds_internet_sockets_to_the_tunnel() {
+    let only_vpn = NetworkPrivacyPolicy {
+        vpn_only: true,
+        ..NetworkPrivacyPolicy::default()
+    };
+    let guard = NetworkPolicyGuard::with_snapshot_source(only_vpn, Arc::new(LeakySource));
+    assert_eq!(
+        guard.internet_bind_address(),
+        Ok(Some(IpAddr::from([10, 2, 0, 2])))
+    );
+    let guard = NetworkPolicyGuard::with_snapshot_source(
+        NetworkPrivacyPolicy::default(),
+        Arc::new(LeakySource),
+    );
+    assert_eq!(guard.internet_bind_address(), Ok(None));
+}
+
 #[test]
 fn internet_udp_bind_addresses_contains_only_the_selected_route_address()
 -> Result<(), Box<dyn std::error::Error>> {

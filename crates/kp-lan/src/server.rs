@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use kryptopass_net::{NetworkPolicyError, NetworkPolicyGuard, NetworkUse};
-use reqwest::{Client, StatusCode, redirect::Policy};
+use reqwest::StatusCode;
 use url::Url;
 
+use crate::outbound::http_client;
 use crate::{LanError, turn};
 
 /// The official server, used until the user sets another one.
@@ -122,9 +123,15 @@ where
     F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
 {
     guard.preflight(NetworkUse::Internet)?;
-    let relay = relay_is_healthy(server).await;
+    let relay = relay_is_healthy(server, guard).await;
     guard.preflight(NetworkUse::Internet)?;
-    let turn = match turn::probe_credentials(&server.broker_origin(), local_device_id, signer).await
+    let turn = match turn::probe_credentials(
+        &server.broker_origin(),
+        local_device_id,
+        signer,
+        guard,
+    )
+    .await
     {
         Ok(()) => TurnCheck::Available,
         Err(turn::BrokerFailure::Refused(StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED)) => {
@@ -136,14 +143,8 @@ where
     Ok(ServerCheck { relay, turn })
 }
 
-async fn relay_is_healthy(server: &SignalingServer) -> bool {
-    let Ok(client) = Client::builder()
-        .connect_timeout(CHECK_TIMEOUT)
-        .timeout(CHECK_TIMEOUT)
-        .redirect(Policy::none())
-        .no_proxy()
-        .build()
-    else {
+async fn relay_is_healthy(server: &SignalingServer, guard: &NetworkPolicyGuard) -> bool {
+    let Ok(client) = http_client(CHECK_TIMEOUT, guard) else {
         return false;
     };
     match client

@@ -4,7 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_with_config,
+    MaybeTlsStream, WebSocketStream,
     tungstenite::protocol::{CloseFrame, Message, WebSocketConfig, frame::coding::CloseCode},
 };
 use url::{Host, Url};
@@ -238,7 +238,9 @@ impl InternetIceConfig {
             Some(origin) => {
                 let operation = async {
                     match origin {
-                        Ok(origin) => fetch_credentials(&origin, local_device_id, signer).await,
+                        Ok(origin) => {
+                            fetch_credentials(&origin, local_device_id, signer, guard).await
+                        }
                         Err(error) => Err(error),
                     }
                 };
@@ -818,7 +820,7 @@ fn webrtc_plan(
     Ok((bind_addresses, policy, rtc_policy))
 }
 
-type RelaySocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type RelaySocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Checks the policy, shapes the ICE servers, and opens the relay WebSocket
 /// for either role. The socket the system picked is checked against the
@@ -847,11 +849,10 @@ async fn open_relay_socket(
         .map_err(|_| LanError::NetworkPolicy)?;
     let operation = timeout(
         RELAY_CONNECT_TIMEOUT,
-        connect_async_with_config(url.as_str(), Some(websocket_config()), false),
+        crate::outbound::websocket(&url, websocket_config(), privacy_guard),
     );
     let connected = tokio::select! {
-        result = operation => result.map_err(|_| LanError::Timeout)?
-            .map_err(|_| LanError::Signaling)?,
+        result = operation => result.map_err(|_| LanError::Timeout)??,
         _ = privacy_guard.wait_for_change(Duration::from_millis(250)) => {
             return Err(LanError::NetworkPolicy);
         }
@@ -859,7 +860,6 @@ async fn open_relay_socket(
     // The preflight checked the default route; this checks the socket the
     // system actually used, before any signaling message is exchanged.
     let local_address = connected
-        .0
         .get_ref()
         .get_ref()
         .local_addr()
@@ -868,7 +868,7 @@ async fn open_relay_socket(
     privacy_guard
         .ensure_internet_source(local_address)
         .map_err(|_| LanError::NetworkPolicy)?;
-    Ok((connected.0, ice_servers, ice_policy))
+    Ok((connected, ice_servers, ice_policy))
 }
 
 fn websocket_config() -> WebSocketConfig {
