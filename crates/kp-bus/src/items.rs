@@ -43,6 +43,7 @@ impl Items {
         let (items, options) =
             blocking::unblock(move || vault.search(&query, &options).map(|items| (items, options)))
                 .await?;
+        self.shared.still_unlocked()?;
         tracing::info!(phase = "bus", program = %caller.program().display(), results = items.len(), ?options, "bus search");
         Ok(items)
     }
@@ -57,7 +58,9 @@ impl Items {
         check_item_id(&id)?;
         self.shared.allow_read(connection, &header).await?;
         let vault = self.shared.vault.clone();
-        Ok(blocking::unblock(move || vault.get(&id)).await?)
+        let item = blocking::unblock(move || vault.get(&id)).await?;
+        self.shared.still_unlocked()?;
+        Ok(item)
     }
 
     /// Level 2.
@@ -70,7 +73,9 @@ impl Items {
         check_item_id(&id)?;
         self.shared.allow_read(connection, &header).await?;
         let vault = self.shared.vault.clone();
-        Ok(blocking::unblock(move || vault.icon(&id)).await?)
+        let icon = blocking::unblock(move || vault.icon(&id)).await?;
+        self.shared.still_unlocked()?;
+        Ok(icon)
     }
 
     /// Level 3: the owner copies the value and clears it on its own timer.
@@ -162,6 +167,14 @@ impl Approvals {
 }
 
 impl Shared {
+    /// Asked again after every read: one that ends once locked must not leave.
+    fn still_unlocked(&self) -> Result<(), Error> {
+        if self.is_locked() {
+            return Err(Error::Locked("vault".into()));
+        }
+        Ok(())
+    }
+
     /// Level 2: the vault is open and the program is trusted, or allowed
     /// once by the user.
     async fn allow_read(
@@ -169,9 +182,7 @@ impl Shared {
         connection: &zbus::Connection,
         header: &Header<'_>,
     ) -> Result<Caller, Error> {
-        if self.is_locked() {
-            return Err(Error::Locked("vault".into()));
-        }
+        self.still_unlocked()?;
         let caller = Caller::of(connection, header).await?;
         if self.policy().may_read(caller.program()) {
             return Ok(caller);
@@ -229,9 +240,7 @@ impl Shared {
                 _ => return Err(Error::Denied("secret".into())),
             }
         }
-        if self.is_locked() {
-            return Err(Error::Locked("vault".into()));
-        }
+        self.still_unlocked()?;
         if !caller.still_same(connection).await {
             tracing::warn!(phase = "bus", reason = "caller_changed", "secret withheld");
             return Err(Error::Denied("caller".into()));
@@ -239,6 +248,7 @@ impl Shared {
         let vault = self.vault.clone();
         let (item_id, field_name) = (id.to_owned(), field.to_owned());
         let value = blocking::unblock(move || vault.secret(&item_id, &field_name)).await?;
+        self.still_unlocked()?;
         Ok((caller, value))
     }
 
