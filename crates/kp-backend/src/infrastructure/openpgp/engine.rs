@@ -58,30 +58,23 @@ impl GnuPgOpenPgp {
     /// `gpg` process with a one-shot nonce so the pinentry can tell the person
     /// that KryptoPass itself asked. A failure to set the nonce only means the
     /// local dialog shows the process name instead.
-    pub fn decrypt_unlock(
-        &self,
-        ciphertext: &[u8],
-        recipients: &[KeyFingerprint],
-    ) -> Result<SensitiveBytes> {
-        self.decrypt_unlock_watched(ciphertext, recipients)
-            .map(|(plaintext, _)| plaintext)
-    }
-
-    /// Like [`Self::decrypt_unlock`], but the person is asked even when
-    /// gpg-agent could open it silently: they locked the vault themselves.
+    ///
+    /// The person is asked even when gpg-agent could open it silently.
     ///
     /// Forgetting the vault key is not enough. gpg-agent also tries the last
     /// passphrase it used on any other key, so when it opens without asking,
     /// that result is dropped, every key is forgotten and it is tried again.
     /// A key left to GnuPG in the settings keeps GnuPG's rules.
-    pub fn decrypt_unlock_asking(
+    pub fn decrypt_unlock(
         &self,
         ciphertext: &[u8],
         recipients: &[KeyFingerprint],
     ) -> Result<SensitiveBytes> {
         if crate::key_times::left_to_gnupg(recipients) {
             tracing::info!(phase = "unlock", "GnuPG decides whether to ask");
-            return self.decrypt_unlock(ciphertext, recipients);
+            return self
+                .decrypt_unlock_watched(ciphertext, recipients)
+                .map(|(plaintext, _)| plaintext);
         }
         let keygrips = self.keygrips(recipients)?;
         let cache = kryptopass_keystate::KeyCache::open(None)?;
