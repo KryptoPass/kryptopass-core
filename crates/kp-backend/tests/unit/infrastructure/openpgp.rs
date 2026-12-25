@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use super::GnuPgOpenPgp;
+use super::{AccessProven, GnuPgOpenPgp};
 use anyhow::{Context, Result, bail, ensure};
 use kryptopass_core::{KeyFingerprint, RecipientSet};
 use kryptopass_secure_memory::SensitiveText;
@@ -60,6 +60,16 @@ fn tool_available(tool: &str) -> Result<bool> {
 
 #[test]
 fn protected_process_roundtrips_with_isolated_gpg_agent() -> Result<()> {
+    run_isolated("infrastructure::openpgp::tests::isolated_gpg_roundtrip")
+}
+
+#[test]
+fn unlocking_asks_once_and_only_trusts_the_person() -> Result<()> {
+    run_isolated("infrastructure::openpgp::tests::isolated_unlock")
+}
+
+/// Runs one test of this file in its own process, with its own GnuPG home.
+fn run_isolated(child: &str) -> Result<()> {
     for tool in ["gpg", "gpgconf"] {
         if !tool_available(tool)? {
             eprintln!("skipping isolated OpenPGP integration: {tool} is not installed");
@@ -68,11 +78,8 @@ fn protected_process_roundtrips_with_isolated_gpg_agent() -> Result<()> {
     }
     let keyring = TemporaryKeyring::new()?;
     let output = Command::new(std::env::current_exe()?)
-        .args([
-            "--exact",
-            "infrastructure::openpgp::tests::isolated_gpg_roundtrip",
-            "--nocapture",
-        ])
+        .args(["--exact", child, "--nocapture"])
+        .env("XDG_DATA_HOME", &keyring.path)
         .env("GNUPGHOME", &keyring.path)
         .env("KRYPTO_ISOLATED_GPG_TEST", &keyring.path)
         .output()?;
@@ -183,4 +190,119 @@ fn user_dismissal_codes_are_recognized() {
         );
     }
     assert!(!super::is_user_dismissal(&gpgme::Error::GENERAL));
+}
+
+/// A pinentry that types the same passphrase and writes down each time.
+fn install_pinentry(home: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let prompts = home.join("prompts");
+    std::fs::write(&prompts, "")?;
+    let program = home.join("pinentry");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\necho OK ready\nwhile read -r command rest; do\ncase $command in\n\
+             GETPIN) echo x >> '{}'; echo 'D {UNLOCK_PASSPHRASE}'; echo OK;;\n\
+             SETREPEAT*) echo 'ERR 280 not implemented';;\n\
+             BYE) echo OK; exit 0;;\n*) echo OK;;\nesac\ndone\n",
+            prompts.display()
+        ),
+    )?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::write(
+        home.join("gpg-agent.conf"),
+        format!("pinentry-program {}\n", program.display()),
+    )?;
+    Ok(prompts)
+}
+
+const UNLOCK_PASSPHRASE: &str = "temporary-test-passphrase-4821";
+
+/// A key whose encryption subkey has a passphrase and whose primary has none.
+fn key_with_protected_subkey(home: &Path, user: &str) -> Result<KeyFingerprint> {
+    let options = ["--batch", "--pinentry-mode", "loopback", "--passphrase", ""];
+    let create = ["--quick-generate-key", user, "default", "default", "0"];
+    gpg(home, &[&options[..], &create[..]].concat())?;
+    let listing = gpg(
+        home,
+        &[
+            "--batch",
+            "--with-colons",
+            "--with-keygrip",
+            "--list-keys",
+            user,
+        ],
+    )?;
+    let listing = String::from_utf8(listing.stdout)?;
+    let field = |record: &str| {
+        listing
+            .lines()
+            .filter(|line| line.starts_with(record))
+            .filter_map(|line| line.split(':').nth(9).map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let subkey = field("grp:").pop().context("the key has no subkey")?;
+    let output = Command::new("gpg-connect-agent")
+        .arg("--homedir")
+        .arg(home)
+        .args([format!("PASSWD {subkey}").as_str(), "/bye"])
+        .output()?;
+    ensure!(
+        String::from_utf8_lossy(&output.stdout).contains("OK"),
+        "the subkey got no passphrase"
+    );
+    let fingerprint = field("fpr:");
+    Ok(KeyFingerprint::parse(
+        fingerprint.first().context("the key has no fingerprint")?,
+    )?)
+}
+
+#[test]
+fn isolated_unlock() -> Result<()> {
+    let Some(home) = std::env::var_os("KRYPTO_ISOLATED_GPG_TEST") else {
+        return Ok(());
+    };
+    ensure!(std::env::var_os("GNUPGHOME").as_ref() == Some(&home));
+    let home = PathBuf::from(home);
+    let prompts = install_pinentry(&home)?;
+    let vault = key_with_protected_subkey(&home, "vault@example.invalid")?;
+    let other = key_with_protected_subkey(&home, "other@example.invalid")?;
+    let asked = || -> Result<usize> {
+        let count = std::fs::read_to_string(&prompts)?.lines().count();
+        std::fs::write(&prompts, "")?;
+        Ok(count)
+    };
+    asked()?;
+    let adapter = GnuPgOpenPgp;
+    let to = |key: &KeyFingerprint| RecipientSet::new(vec![key.clone()]);
+    // GnuPG only compresses what gains from it, so this keeps its size.
+    let proof: Vec<u8> = (0_u32..4096)
+        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    let mut message = adapter.encrypt(&proof, &to(&vault)?)?;
+    let theirs = adapter.encrypt(b"other", &to(&other)?)?;
+    let recipients = std::slice::from_ref(&vault);
+
+    ensure!(adapter.decrypt_unlock(&message, recipients)?.as_slice() == proof);
+    ensure!(asked()? == 1, "the first unlock must ask once");
+
+    // The other key has the same passphrase, and gpg-agent tries the last one.
+    adapter.forget_cached_passphrase(&vault)?;
+    adapter.decrypt(&theirs)?;
+    asked()?;
+    ensure!(adapter.decrypt_unlock(&message, recipients)?.as_slice() == proof);
+    ensure!(
+        asked()? == 1,
+        "a primary key without a passphrase must not excuse the subkey that opened"
+    );
+
+    let middle = message.len() / 2;
+    message[middle] ^= 0xff;
+    let error = adapter
+        .decrypt_unlock(&message, recipients)
+        .err()
+        .context("a damaged message was accepted")?;
+    ensure!(error.is::<AccessProven>(), "unexpected failure: {error:#}");
+    ensure!(asked()? == 1, "a damaged message must ask once");
+    Ok(())
 }

@@ -71,17 +71,18 @@ pub fn finish() {
     });
 }
 
-/// Whether the person chose that GnuPG alone decides about one of these vault keys.
+/// Whether the person chose that GnuPG alone decides about all these vault keys.
 pub(crate) fn left_to_gnupg(keys: &[KeyFingerprint]) -> bool {
     let Ok(catalog) = catalog::read() else {
         return false;
     };
-    keys.iter().any(|key| {
-        catalog
-            .identities
-            .get(key.as_str())
-            .is_some_and(|identity| identity.retention(true) == Retention::GnuPg)
-    })
+    !keys.is_empty()
+        && keys.iter().all(|key| {
+            catalog
+                .identities
+                .get(key.as_str())
+                .is_some_and(|identity| identity.retention(true) == Retention::GnuPg)
+        })
 }
 
 fn with_timer(action: impl FnOnce(&KeyTimer)) {

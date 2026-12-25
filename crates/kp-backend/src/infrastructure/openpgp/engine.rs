@@ -1,8 +1,8 @@
 //! GPGME adapter for the user's normal GnuPG keyring.
 
 use std::ffi::CStr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Result, bail};
 use gpgme::{Context, EncryptFlags, Key, PinentryMode, Protocol};
@@ -64,7 +64,10 @@ impl GnuPgOpenPgp {
     /// Forgetting the vault key is not enough. gpg-agent also tries the last
     /// passphrase it used on any other key, so when it opens without asking,
     /// that result is dropped, every key is forgotten and it is tried again.
-    /// A key left to GnuPG in the settings keeps GnuPG's rules.
+    /// Keys left to GnuPG in the settings keep GnuPG's rules.
+    ///
+    /// Fails with [`AccessProven`] when the person unlocked the key but the
+    /// message itself is damaged: asking again would prove nothing more.
     pub fn decrypt_unlock(
         &self,
         ciphertext: &[u8],
@@ -72,9 +75,7 @@ impl GnuPgOpenPgp {
     ) -> Result<SensitiveBytes> {
         if crate::key_times::left_to_gnupg(recipients) {
             tracing::info!(phase = "unlock", "GnuPG decides whether to ask");
-            return self
-                .decrypt_unlock_watched(ciphertext, recipients)
-                .map(|(plaintext, _)| plaintext);
+            return self.decrypt_unlock_watched(ciphertext, recipients)?.opened;
         }
         let keygrips = self.keygrips(recipients)?;
         let cache = kryptopass_keystate::KeyCache::open(None)?;
@@ -82,12 +83,20 @@ impl GnuPgOpenPgp {
         if let Err(error) = cache.forget(&keygrips) {
             tracing::warn!(phase = "unlock", %error, "the vault key may still be cached");
         }
-        let (plaintext, asked) = self.decrypt_unlock_watched(ciphertext, recipients)?;
-        if asked {
+        let attempt = self.decrypt_unlock_watched(ciphertext, recipients)?;
+        if attempt.asked {
             tracing::info!(phase = "unlock", attempt = 1, "GnuPG asked");
-            return Ok(plaintext);
+            return attempt.answered(recipients);
         }
-        if !cache.need_passphrase(&keygrips)? {
+        // Another subkey may have no passphrase or be on a card.
+        let used = match attempt.key.as_ref() {
+            Some(key) => self
+                .keygrip_of(key)?
+                .map_or(keygrips, |keygrip| vec![keygrip]),
+            None => keygrips,
+        };
+        let plaintext = attempt.opened?;
+        if !cache.need_passphrase(&used)? {
             tracing::info!(phase = "unlock", "the key has no passphrase to ask for");
             return Ok(plaintext);
         }
@@ -99,20 +108,21 @@ impl GnuPgOpenPgp {
         if let Err(error) = cache.forget_all() {
             tracing::warn!(phase = "unlock", %error, "some keys may still be cached");
         }
-        let (plaintext, asked) = self.decrypt_unlock_watched(ciphertext, recipients)?;
-        if !asked {
+        let attempt = self.decrypt_unlock_watched(ciphertext, recipients)?;
+        if !attempt.asked {
+            attempt.opened?;
             bail!("GnuPG opened the vault without asking for the passphrase");
         }
         tracing::info!(phase = "unlock", attempt = 2, "GnuPG asked");
-        Ok(plaintext)
+        attempt.answered(recipients)
     }
 
-    /// Decrypts and tells whether GnuPG opened a pinentry for it.
+    /// Decrypts, watching whether GnuPG opened a pinentry and which key it used.
     fn decrypt_unlock_watched(
         &self,
         ciphertext: &[u8],
         recipients: &[KeyFingerprint],
-    ) -> Result<(SensitiveBytes, bool)> {
+    ) -> Result<UnlockAttempt> {
         let keygrips = self.keygrips(recipients).unwrap_or_default();
         let token = crate::infrastructure::approvals::begin_token(
             keygrips,
@@ -128,11 +138,21 @@ impl GnuPgOpenPgp {
             .map_err(|_| anyhow::anyhow!("GPGME cannot report what GnuPG does"))?;
         let asked = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&asked);
-        let plaintext = context.with_status_handler(
+        let key = Arc::new(Mutex::new(None));
+        let used = Arc::clone(&key);
+        let opened = context.with_status_handler(
             // gpgme 0.11 hands over the keyword and its arguments swapped.
             move |first: Option<&CStr>, second: Option<&CStr>| {
                 if [first, second].contains(&Some(c"PINENTRY_LAUNCHED")) {
                     seen.store(true, Ordering::Relaxed);
+                }
+                let arguments = match (first, second) {
+                    (Some(keyword), arguments) if keyword == c"DECRYPTION_KEY" => arguments,
+                    (arguments, Some(keyword)) if keyword == c"DECRYPTION_KEY" => arguments,
+                    _ => None,
+                };
+                if let Some(parsed) = arguments.and_then(UsedKey::parse) {
+                    *used.lock().unwrap_or_else(PoisonError::into_inner) = Some(parsed);
                 }
                 Ok(())
             },
@@ -145,8 +165,28 @@ impl GnuPgOpenPgp {
                     None,
                 )
             },
-        )?;
-        Ok((plaintext, asked.load(Ordering::Relaxed)))
+        );
+        let key = key.lock().unwrap_or_else(PoisonError::into_inner).take();
+        Ok(UnlockAttempt {
+            opened,
+            asked: asked.load(Ordering::Relaxed),
+            key,
+        })
+    }
+
+    /// The keygrip of the subkey that decrypted.
+    fn keygrip_of(&self, used: &UsedKey) -> Result<Option<String>> {
+        let key = open_context()?
+            .get_secret_key(used.primary.as_str())
+            .map_err(|_| anyhow::anyhow!("the primary secret key is not in the keyring"))?;
+        Ok(key
+            .subkeys()
+            .find(|subkey| {
+                subkey
+                    .fingerprint()
+                    .is_ok_and(|value| value.eq_ignore_ascii_case(&used.subkey))
+            })
+            .and_then(|subkey| subkey.keygrip().ok().map(str::to_owned)))
     }
 
     /// Keygrips of every subkey of `fingerprints`, without asking for a
@@ -172,6 +212,61 @@ impl GnuPgOpenPgp {
         Ok(keygrips)
     }
 }
+
+/// What GnuPG did with one message of an unlock.
+struct UnlockAttempt {
+    opened: Result<SensitiveBytes>,
+    asked: bool,
+    key: Option<UsedKey>,
+}
+
+impl UnlockAttempt {
+    /// The outcome once the person was asked. GnuPG names the key only after
+    /// opening the session key with it, so a later failure is the message's.
+    fn answered(self, recipients: &[KeyFingerprint]) -> Result<SensitiveBytes> {
+        let ours = self.key.as_ref().is_some_and(|key| {
+            recipients
+                .iter()
+                .any(|recipient| recipient.as_str().eq_ignore_ascii_case(&key.primary))
+        });
+        self.opened.map_err(|error| {
+            if ours {
+                tracing::warn!(error = %format!("{error:#}"), "the key opened but the message is damaged");
+                AccessProven.into()
+            } else {
+                error
+            }
+        })
+    }
+}
+
+/// The fingerprints in GnuPG's `DECRYPTION_KEY`: the subkey and its primary key.
+struct UsedKey {
+    subkey: String,
+    primary: String,
+}
+
+impl UsedKey {
+    fn parse(arguments: &CStr) -> Option<Self> {
+        let mut fields = arguments.to_str().ok()?.split_ascii_whitespace();
+        Some(Self {
+            subkey: fields.next()?.to_owned(),
+            primary: fields.next()?.to_owned(),
+        })
+    }
+}
+
+/// The person unlocked the key, but what it was to decrypt is damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessProven;
+
+impl std::fmt::Display for AccessProven {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the key was unlocked but the message is damaged")
+    }
+}
+
+impl std::error::Error for AccessProven {}
 
 /// The user dismissed the pinentry/approval prompt that GnuPG needed.
 ///

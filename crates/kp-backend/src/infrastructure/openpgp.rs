@@ -17,7 +17,7 @@ mod synthetic;
 
 #[cfg(test)]
 use engine::is_user_dismissal;
-pub use engine::{GnuPgOpenPgp, PromptDismissed};
+pub use engine::{AccessProven, GnuPgOpenPgp, PromptDismissed};
 pub use transfer::{SyntheticTransferMaterial, prepare_private_key_transfer};
 
 #[cfg(debug_assertions)]
