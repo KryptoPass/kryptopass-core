@@ -109,6 +109,44 @@ pub(crate) fn folder(
     build_folder(row, &names, fingerprints).map(Some)
 }
 
+/// The parent a folder at the root names but is not under; not a deleted one.
+pub(crate) fn wanted_parent(
+    connection: &Connection,
+    id: FolderId,
+) -> StoreResult<Option<FolderId>> {
+    connection
+        .query_row(
+            "SELECT x.parent FROM folders f JOIN folder_index x ON x.version_id = f.head \
+             WHERE f.id = ?1 AND f.parent_id IS NULL AND x.parent IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM deletions d WHERE d.record_id = x.parent)",
+            [text(id.0)],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .sql()?
+        .map(|parent| folder_id(&parent))
+        .transpose()
+}
+
+/// The folder an item version names but is not in; not a deleted one.
+pub(crate) fn wanted_folder(
+    connection: &Connection,
+    version: VersionId,
+) -> StoreResult<Option<FolderId>> {
+    connection
+        .query_row(
+            "SELECT x.wanted_folder FROM item_index x \
+             WHERE x.version_id = ?1 AND x.folder_id IS NULL AND x.wanted_folder IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM deletions d WHERE d.record_id = x.wanted_folder)",
+            [text(version.0)],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .sql()?
+        .map(|folder| folder_id(&folder))
+        .transpose()
+}
+
 type RawFolder = (String, String, Option<String>, i64);
 
 fn raw_folder(row: &Row<'_>) -> rusqlite::Result<RawFolder> {
@@ -151,6 +189,12 @@ const HEAD_COLUMNS: &str = "i.id, i.head, i.revision, \
          (SELECT 1 FROM version_parents p WHERE p.parent_id = h.id)), \
      x.folder_id, x.favorite, x.trashed, x.icon_asset_id";
 
+/// Whether item `i` is shown. One whose head has a child received a version
+/// this device has not read: its row only keeps its revision, so an editor that
+/// opened it before is still stale once that version is indexed.
+pub(crate) const IS_SHOWN: &str =
+    "NOT EXISTS (SELECT 1 FROM version_parents c WHERE c.parent_id = i.head)";
+
 /// Every readable item whose name is open, by title.
 pub(crate) fn items(connection: &Connection, index: &OpenIndex) -> StoreResult<Vec<ItemMeta>> {
     let mut recipients = fingerprints_by(
@@ -159,8 +203,10 @@ pub(crate) fn items(connection: &Connection, index: &OpenIndex) -> StoreResult<V
          JOIN items i ON i.head = r.version_id ORDER BY r.version_id, r.fingerprint",
         [],
     )?;
-    let sql =
-        format!("SELECT {HEAD_COLUMNS} FROM items i JOIN item_index x ON x.version_id = i.head");
+    let sql = format!(
+        "SELECT {HEAD_COLUMNS} FROM items i JOIN item_index x ON x.version_id = i.head \
+             WHERE {IS_SHOWN}"
+    );
     let mut statement = connection.prepare(&sql).sql()?;
     let rows = statement
         .query_map([], raw_meta)
@@ -191,7 +237,7 @@ pub(crate) fn item_meta(
 ) -> StoreResult<Option<ItemMeta>> {
     let sql = format!(
         "SELECT {HEAD_COLUMNS} FROM items i JOIN item_index x ON x.version_id = i.head \
-         WHERE i.id = ?1"
+         WHERE i.id = ?1 AND {IS_SHOWN}"
     );
     let Some(raw) = connection
         .query_row(&sql, [text(id.0)], raw_meta)
@@ -572,12 +618,12 @@ pub(crate) fn unindexed(
 /// recipients.
 pub(crate) fn opaque_items(connection: &Connection) -> StoreResult<Vec<OpaqueItem>> {
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT v.record_id, v.id FROM versions v WHERE v.record_kind = 1 \
-             AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id = v.record_id) \
+             AND NOT EXISTS (SELECT 1 FROM items i WHERE i.id = v.record_id AND {IS_SHOWN}) \
              AND NOT EXISTS (SELECT 1 FROM version_parents p WHERE p.parent_id = v.id) \
              ORDER BY v.record_id, v.clock_millis DESC, v.clock_counter DESC, v.id DESC",
-        )
+        ))
         .sql()?;
     let rows = statement
         .query_map([], |row| {
@@ -660,10 +706,10 @@ pub(crate) fn key_settings(connection: &Connection) -> StoreResult<Vec<KeySettin
 /// Every recipient of a head shown, whether its name is open or not.
 pub(crate) fn recipient_keys(connection: &Connection) -> StoreResult<Vec<KeyFingerprint>> {
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT DISTINCT r.fingerprint FROM version_recipients r \
-             JOIN items i ON i.head = r.version_id ORDER BY r.fingerprint",
-        )
+             JOIN items i ON i.head = r.version_id WHERE {IS_SHOWN} ORDER BY r.fingerprint",
+        ))
         .sql()?;
     let rows = statement
         .query_map([], |row| row.get::<_, String>(0))

@@ -45,6 +45,7 @@ struct WrittenItem<'a> {
 enum WrittenIcon<'a> {
     Theme(&'a str),
     Favicon(&'a str),
+    Image(&'a str),
 }
 
 #[derive(Serialize)]
@@ -80,6 +81,7 @@ struct ReadItem {
 enum ReadIcon {
     Theme(String),
     Favicon(String),
+    Image(String),
 }
 
 #[derive(Deserialize)]
@@ -107,6 +109,7 @@ pub(crate) fn encode(texts: &Texts, versions: &[VersionId]) -> Result<SensitiveB
                     icon: item.icon.as_ref().map(|icon| match icon {
                         IconText::Theme(name) => WrittenIcon::Theme(name),
                         IconText::Favicon(host) => WrittenIcon::Favicon(host),
+                        IconText::Image(id) => WrittenIcon::Image(id),
                     }),
                     summary: item.summary.as_ref(),
                 })
@@ -149,6 +152,7 @@ pub(crate) fn decode(plaintext: &[u8]) -> Result<Texts, FormatError> {
                 icon: item.icon.map(|icon| match icon {
                     ReadIcon::Theme(name) => IconText::Theme(name),
                     ReadIcon::Favicon(host) => IconText::Favicon(host),
+                    ReadIcon::Image(id) => IconText::Image(id),
                 }),
                 summary: item.summary,
             };

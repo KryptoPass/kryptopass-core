@@ -60,12 +60,15 @@ pub(super) fn insert(connection: &Connection, a: SecretId, b: SecretId) -> Store
     Ok(())
 }
 
-/// Whether the item's head is in the trash; `None` when the item is missing.
+/// Whether the item's head is in the trash; `None` when it is not shown.
 fn trashed(connection: &Connection, id: SecretId) -> StoreResult<Option<bool>> {
     connection
         .query_row(
-            "SELECT x.trashed FROM items i JOIN item_index x ON x.version_id = i.head \
-             WHERE i.id = ?1",
+            &format!(
+                "SELECT x.trashed FROM items i JOIN item_index x ON x.version_id = i.head \
+                 WHERE i.id = ?1 AND {}",
+                read::IS_SHOWN
+            ),
             [text(id.0)],
             |row| row.get::<_, i64>(0),
         )

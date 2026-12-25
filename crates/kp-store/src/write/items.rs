@@ -8,9 +8,9 @@ use kryptopass_core::vault::{
     AppendItem, Base, Hlc, IndexedVersion, ItemState, LinkChange, OpenedState, Parents, PutItem,
     StoreError, Summary, VersionId,
 };
-use kryptopass_core::{RecipientSet, SecretId};
+use kryptopass_core::{EntryIcon, FolderId, RecipientSet, SecretId};
 use kryptopass_identity::DeviceIdentity;
-use kryptopass_index::{ItemText, OpenIndex};
+use kryptopass_index::{IconText, ItemText, OpenIndex};
 use kryptopass_sync::{
     Clock, Deletion, DeletionDraft, Digest, Fingerprint, Parent, RecordKind, Version, VersionDraft,
     blob_hash,
@@ -46,7 +46,7 @@ pub(super) fn put(
         link,
     } = put;
     let meta = record.meta;
-    check_state(connection, &meta.state)?;
+    check_title(&meta.state)?;
     check_ciphertext(&record.ciphertext)?;
     store_icon_asset(connection, meta.state.icon.as_ref(), icon_asset.as_ref())?;
     match base {
@@ -55,6 +55,9 @@ pub(super) fn put(
                 return Err(StoreError::Rejected("a new item starts at revision 0"));
             }
             require_new(connection, meta.id)?;
+            if let Some(folder) = meta.state.folder {
+                super::require_folder(connection, folder)?;
+            }
             let local = LocalVersion {
                 item: meta.id,
                 version: meta.head,
@@ -71,6 +74,11 @@ pub(super) fn put(
             let (stored, head) = current(connection, meta.id)?.ok_or(StoreError::ItemNotFound)?;
             if stored != base {
                 return Err(StoreError::Stale);
+            }
+            if let Some(folder) = meta.state.folder
+                && read::wanted_folder(connection, head)? != Some(folder)
+            {
+                super::require_folder(connection, folder)?;
             }
             if base.checked_add(1) != Some(meta.revision) {
                 return Err(StoreError::Rejected(
@@ -132,7 +140,7 @@ pub(super) fn create_imported(
         previous,
     } = item;
     let mut meta = record.meta;
-    check_state(connection, &meta.state)?;
+    check_title(&meta.state)?;
     check_ciphertext(&record.ciphertext)?;
     if meta.revision != 0 {
         return Err(StoreError::Rejected("a new item starts at revision 0"));
@@ -428,7 +436,8 @@ pub(super) fn index(
 ///
 /// The head is an indexed version without children: the current one while
 /// it still is one, else the newest descending from it, else the newest. With
-/// no such version the item is not readable here and leaves the list.
+/// no such version the item is not readable here and leaves the list; its row
+/// stays, with its revision, for when it is (see [`read::IS_SHOWN`]).
 pub(crate) fn refresh_item(connection: &Connection, item: SecretId) -> StoreResult<()> {
     let key = text(item.0);
     let mut readable = Vec::new();
@@ -439,10 +448,7 @@ pub(crate) fn refresh_item(connection: &Connection, item: SecretId) -> StoreResu
     }
     let shown = current(connection, item)?;
     if readable.is_empty() {
-        connection
-            .execute("DELETE FROM items WHERE id = ?1", [&key])
-            .sql()?;
-        return Ok(());
+        return bump_revision(connection, item);
     }
     let candidates: Vec<(VersionId, Hlc)> = readable
         .iter()
@@ -503,7 +509,7 @@ impl LocalVersion<'_> {
         index: &OpenIndex,
         summary: Option<Summary>,
     ) -> StoreResult<()> {
-        let mut columns = IndexColumns::from_state(self.state);
+        let mut columns = IndexColumns::from_state(connection, self.state)?;
         columns.text.summary = summary;
         let content_hash = blob_hash(self.content);
         let signed = Version::sign(
@@ -541,11 +547,11 @@ struct IndexColumns {
 }
 
 impl IndexColumns {
-    fn from_state(state: &ItemState) -> Self {
-        let (image, icon) = icon_parts(state.icon.as_ref());
-        Self {
+    fn from_state(connection: &Connection, state: &ItemState) -> StoreResult<Self> {
+        let (image, icon) = known_icon(connection, state.icon.as_ref())?;
+        Ok(Self {
             wanted_folder: state.folder.map(|folder| text(folder.0)),
-            folder: state.folder.map(|folder| text(folder.0)),
+            folder: known_folder(connection, state.folder)?,
             favorite: state.favorite,
             trashed: state.trashed,
             image,
@@ -555,40 +561,55 @@ impl IndexColumns {
                 icon,
                 summary: None,
             },
-        }
+        })
     }
 }
 
-/// The columns of a received state. A folder not known here is only wanted:
-/// the item shows at the root until it arrives. An icon image not known here
-/// is left out, for the automatic icon.
-fn received_columns(connection: &Connection, state: OpenedState) -> StoreResult<IndexColumns> {
-    let exists = |sql: &str, key: &str| -> StoreResult<bool> {
-        connection.query_row(sql, [key], |row| row.get(0)).sql()
+/// A folder's column when it is known here. Otherwise it is only wanted: the
+/// item shows at the root until it arrives.
+fn known_folder(connection: &Connection, folder: Option<FolderId>) -> StoreResult<Option<String>> {
+    let Some(folder) = folder.map(|folder| text(folder.0)) else {
+        return Ok(None);
     };
-    let folder = match state.folder {
-        Some(folder)
-            if exists(
-                "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1)",
-                &text(folder.0),
-            )? =>
-        {
-            Some(text(folder.0))
-        }
-        _ => None,
+    let known: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM folders WHERE id = ?1)",
+            [&folder],
+            |row| row.get(0),
+        )
+        .sql()?;
+    Ok(known.then_some(folder))
+}
+
+/// An icon as its image column or its name in the index. An image not stored
+/// here goes to the index, so it is neither shown nor lost.
+fn known_icon(
+    connection: &Connection,
+    icon: Option<&EntryIcon>,
+) -> StoreResult<(Option<String>, Option<IconText>)> {
+    let (Some(image), _) = icon_parts(icon) else {
+        return Ok(icon_parts(icon));
     };
-    let (mut image, icon) = icon_parts(state.icon.as_ref());
-    if let Some(asset) = &image
-        && !exists(
+    let known: bool = connection
+        .query_row(
             "SELECT EXISTS(SELECT 1 FROM entry_icon_assets WHERE id = ?1)",
-            asset,
-        )?
-    {
-        image = None;
-    }
+            [&image],
+            |row| row.get(0),
+        )
+        .sql()?;
+    Ok(if known {
+        (Some(image), None)
+    } else {
+        (None, Some(IconText::Image(image)))
+    })
+}
+
+/// The columns of a received state.
+fn received_columns(connection: &Connection, state: OpenedState) -> StoreResult<IndexColumns> {
+    let (image, icon) = known_icon(connection, state.icon.as_ref())?;
     Ok(IndexColumns {
         wanted_folder: state.folder.map(|folder| text(folder.0)),
-        folder,
+        folder: known_folder(connection, state.folder)?,
         favorite: state.favorite,
         trashed: state.trashed,
         image,
@@ -908,14 +929,12 @@ fn has_content(
         .sql()
 }
 
-/// Bounds the store enforces whatever the caller checked: a printable,
-/// non-empty title and an existing folder.
-fn check_state(connection: &Connection, state: &ItemState) -> StoreResult<()> {
-    if !is_clean_line(&state.title, MAX_TITLE_BYTES) {
-        return Err(StoreError::Rejected("invalid title"));
+/// The bound the store enforces whatever the caller checked: a printable,
+/// non-empty title.
+fn check_title(state: &ItemState) -> StoreResult<()> {
+    if is_clean_line(&state.title, MAX_TITLE_BYTES) {
+        Ok(())
+    } else {
+        Err(StoreError::Rejected("invalid title"))
     }
-    if let Some(folder) = state.folder {
-        super::require_folder(connection, folder)?;
-    }
-    Ok(())
 }

@@ -30,6 +30,7 @@ pub(super) fn resolve(
             let icon = EntryIcon::Image { asset_id: asset.id };
             Ok((Some(icon), Some(asset)))
         }
+        Some(IconChoice::StoredImage(asset_id)) => Ok((Some(EntryIcon::Image { asset_id }), None)),
         None => match current {
             Some(icon @ (EntryIcon::Theme { .. } | EntryIcon::Image { .. })) => {
                 Ok((Some(icon.clone()), None))

@@ -138,8 +138,8 @@ fn carry_out(transaction: &Transaction<'_>, plan: ApplyPlan) -> Result<Done, Syn
             touched.insert(version.record_id);
         }
     }
-    // New versions arrive sealed; the item keeps its head until the vault
-    // indexes them, but a conflict shows at once.
+    // New versions arrive sealed. One written on top of the shown head hides
+    // the item until the vault indexes it; a conflict shows at once.
     for record in touched {
         let item = item_id(&record_text(&record)?).map_err(storage)?;
         write::refresh_item(transaction, item).map_err(storage)?;

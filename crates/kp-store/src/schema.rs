@@ -173,7 +173,8 @@ CREATE TABLE sealed_index (
     message BLOB NOT NULL
         CHECK(typeof(message) = 'blob' AND length(message) BETWEEN 1 AND 67108864)
 );
--- Readable items: the head shown and the local revision.
+-- Items read here: the head shown and the local revision. While the head has a
+-- child not read yet the item is not shown, and only its revision matters.
 CREATE TABLE items (
     id TEXT PRIMARY KEY NOT NULL,
     head TEXT NOT NULL REFERENCES item_index(version_id) DEFERRABLE INITIALLY DEFERRED,

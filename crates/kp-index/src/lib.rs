@@ -33,11 +33,13 @@ pub struct ItemText {
     pub summary: Option<Summary>,
 }
 
-/// An icon that names something. An image is an opaque id the store keeps.
+/// An icon that names something. The store keeps the id of an image it has.
 #[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub enum IconText {
     Theme(String),
     Favicon(String),
+    /// The id of an image this device does not have, so an edit here keeps it.
+    Image(String),
 }
 
 /// What the index holds of a folder version.

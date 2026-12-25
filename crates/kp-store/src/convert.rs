@@ -154,6 +154,9 @@ pub(crate) fn icon(image: Option<&str>, name: Option<&IconText>) -> StoreResult<
         },
         (None, Some(IconText::Theme(name))) => EntryIcon::Theme { name: name.clone() },
         (None, Some(IconText::Favicon(host))) => EntryIcon::Favicon { host: host.clone() },
+        (None, Some(IconText::Image(asset))) => EntryIcon::Image {
+            asset_id: uuid(asset)?,
+        },
         (None, None) => return Ok(None),
     };
     icon.validate().map_err(|_| corrupt("icon"))?;

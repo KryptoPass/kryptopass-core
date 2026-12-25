@@ -43,6 +43,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         self.cipher.check_recipients(&recipients)?;
         let plaintext = self.cipher.decrypt(&ciphertext)?;
         let ciphertext = self.cipher.encrypt(plaintext.as_slice(), &recipients)?;
+        self.keep_wanted_folder(&mut meta)?;
         meta.state.recipients = recipients;
         meta.revision = next_revision(base)?;
         meta.head = VersionId::new();
@@ -50,16 +51,15 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         let sealed_state = self.seal(&meta.state)?;
         self.store.commit(Change::PutItem(Box::new(PutItem {
             sealed_state,
-            record: ItemRecord {
-                meta: meta.clone(),
-                ciphertext,
-            },
+            record: ItemRecord { meta, ciphertext },
             base: Base::Revision(base),
             parents: Parents::Head,
             now_millis: unix_millis(),
             icon_asset: None,
             link: LinkChange::Keep,
         })))?;
+        // Read back: the store shows the item where it can.
+        let meta = self.store.item_meta(id)?.ok_or(VaultError::ItemNotFound)?;
         tracing::debug!(
             item = %id.0,
             revision = meta.revision,

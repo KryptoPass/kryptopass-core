@@ -268,6 +268,14 @@ pub trait Store {
 
     fn folder(&self, id: FolderId) -> Result<Option<Folder>, StoreError>;
 
+    /// The parent a folder at the root names but this device does not show it
+    /// under, because it is not known here. A deleted one does not count.
+    fn wanted_parent(&self, id: FolderId) -> Result<Option<FolderId>, StoreError>;
+
+    /// The folder an item version names when it is not known here, so the
+    /// item shows at the root. A deleted one does not count.
+    fn wanted_folder(&self, version: VersionId) -> Result<Option<FolderId>, StoreError>;
+
     /// Metadata of every item, without loading encrypted payloads.
     fn items(&self) -> Result<Vec<ItemMeta>, StoreError>;
 

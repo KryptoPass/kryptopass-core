@@ -130,11 +130,18 @@ impl<S: Store, C: Cipher> Vault<S, C> {
             }
             folder.default_recipients = recipients;
         }
+        // The version keeps the parent it names even when this device does not
+        // know it and shows the folder at the root.
+        let shown_parent = folder.parent_id;
+        if shown_parent.is_none() {
+            folder.parent_id = self.store.wanted_parent(folder.id)?;
+        }
         let sealed = self.sealed_folder(&folder)?;
         self.store.commit(Change::UpdateFolder {
             folder: folder.clone(),
             sealed,
         })?;
+        folder.parent_id = shown_parent;
         tracing::debug!(folder = %folder.id.0, "folder updated");
         Ok(folder)
     }

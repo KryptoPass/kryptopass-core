@@ -169,11 +169,14 @@ impl<S: Store, C: Cipher> Vault<S, C> {
             meta.state.title =
                 clean_line(&title, MAX_TITLE_BYTES).ok_or(VaultError::InvalidTitle)?;
         }
-        if let Some(folder) = folder {
-            if let Some(folder) = folder {
-                self.require_folder(folder)?;
+        match folder {
+            Some(folder) if folder != meta.state.folder => {
+                if let Some(folder) = folder {
+                    self.require_folder(folder)?;
+                }
+                meta.state.folder = folder;
             }
-            meta.state.folder = folder;
+            _ => self.keep_wanted_folder(&mut meta)?,
         }
         if let Some(favorite) = favorite {
             meta.state.favorite = favorite;
@@ -255,6 +258,15 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         }
         self.store.commit(Change::RemoveItem { id, base })?;
         tracing::debug!(item = %id.0, "item removed");
+        Ok(())
+    }
+
+    /// Puts back the folder the item names when this device does not know it,
+    /// so writing a version here does not take the item out of it elsewhere.
+    pub(super) fn keep_wanted_folder(&self, meta: &mut ItemMeta) -> Result<(), VaultError> {
+        if meta.state.folder.is_none() {
+            meta.state.folder = self.store.wanted_folder(meta.head)?;
+        }
         Ok(())
     }
 

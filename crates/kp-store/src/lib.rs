@@ -78,6 +78,14 @@ impl Store for SqliteStore {
         self.read(|connection| read::folder(connection, &self.index, id))
     }
 
+    fn wanted_parent(&self, id: FolderId) -> Result<Option<FolderId>, StoreError> {
+        self.read(|connection| read::wanted_parent(connection, id))
+    }
+
+    fn wanted_folder(&self, version: VersionId) -> Result<Option<FolderId>, StoreError> {
+        self.read(|connection| read::wanted_folder(connection, version))
+    }
+
     fn items(&self) -> Result<Vec<ItemMeta>, StoreError> {
         self.read(|connection| read::items(connection, &self.index))
     }

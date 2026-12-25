@@ -24,6 +24,8 @@ pub enum IconChoice {
     Theme(String),
     /// A picture, stored as a normalized PNG with the item.
     Image(EntryIconAsset),
+    /// The picture another version names, whose image may not be here.
+    StoredImage(uuid::Uuid),
 }
 
 /// An item to create.

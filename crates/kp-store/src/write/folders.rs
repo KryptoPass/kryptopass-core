@@ -613,10 +613,11 @@ fn item_heads_in(
     folders: &HashSet<FolderId>,
 ) -> StoreResult<Vec<(SecretId, VersionId)>> {
     let mut statement = connection
-        .prepare(
+        .prepare(&format!(
             "SELECT i.id, x.folder_id, i.head FROM items i JOIN item_index x ON x.version_id = i.head \
-             WHERE x.folder_id IS NOT NULL",
-        )
+             WHERE x.folder_id IS NOT NULL AND {}",
+            read::IS_SHOWN
+        ))
         .sql()?;
     let rows = statement
         .query_map([], |row| {

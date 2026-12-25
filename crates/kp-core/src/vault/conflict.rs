@@ -198,7 +198,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
             Some(EntryIcon::Theme { name }) => IconChoice::Theme(name.clone()),
             Some(EntryIcon::Image { asset_id }) => match self.store.icon_asset(*asset_id)? {
                 Some(asset) => IconChoice::Image(asset),
-                None => IconChoice::Automatic,
+                None => IconChoice::StoredImage(*asset_id),
             },
             Some(EntryIcon::Favicon { .. }) | None => IconChoice::Automatic,
         })

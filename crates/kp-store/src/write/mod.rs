@@ -134,7 +134,8 @@ pub(super) fn require_folder(connection: &Connection, id: FolderId) -> StoreResu
 }
 
 /// Bumps the revision of an item that changed indirectly (its link, its
-/// heads), so an editor that opened it sees it as stale.
+/// heads), so an editor that opened it sees it as stale. One never read here
+/// has no revision to bump.
 pub(super) fn bump_revision(connection: &Connection, id: SecretId) -> StoreResult<()> {
     let changed = connection
         .execute(
@@ -143,9 +144,20 @@ pub(super) fn bump_revision(connection: &Connection, id: SecretId) -> StoreResul
             [text(id.0)],
         )
         .sql()?;
-    match changed {
-        1 => Ok(()),
-        _ => Err(StoreError::Rejected("item revision exhausted")),
+    if changed == 1 {
+        return Ok(());
+    }
+    let exhausted: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1)",
+            [text(id.0)],
+            |row| row.get(0),
+        )
+        .sql()?;
+    if exhausted {
+        Err(StoreError::Rejected("item revision exhausted"))
+    } else {
+        Ok(())
     }
 }
 

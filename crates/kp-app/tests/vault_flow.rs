@@ -19,8 +19,8 @@ use kryptopass_core::vault::{
     OpenedFolder, Recipients, SealedRecord, TemplateRegistry, VaultError,
 };
 use kryptopass_core::{
-    DiffTarget, FieldValue, FolderAppearance, FolderId, ItemContent, KeyFingerprint, RecipientSet,
-    SecretId, SensitiveText, Side,
+    DiffTarget, EntryIcon, EntryIconAsset, FieldValue, FolderAppearance, FolderId, ItemContent,
+    KeyFingerprint, RecipientSet, SecretId, SensitiveText, Side,
 };
 use kryptopass_identity::{DeviceId, DeviceIdentity};
 use kryptopass_import::{Entry, EntryContent, ImportLimits, ImportedEntries, LoginEntry};
@@ -1167,6 +1167,15 @@ fn add_folder(session: &mut VaultSession, name: &str, parent: Option<FolderId>) 
         .id
 }
 
+/// Makes new folders of `session` readable only with `key`.
+fn seal_folders_to(session: &mut VaultSession, key: &Fingerprint) {
+    let key = KeyFingerprint::parse(key.as_ref()).unwrap();
+    session
+        .vault_mut()
+        .set_default_recipients(Some(RecipientSet::new(vec![key]).unwrap()))
+        .unwrap();
+}
+
 #[test]
 fn a_folder_whose_newest_version_is_still_sealed_keeps_its_history() {
     use kryptopass_core::vault::Store as _;
@@ -1218,6 +1227,160 @@ fn a_folder_whose_newest_version_is_still_sealed_keeps_its_history() {
         other.vault().item_meta(id).unwrap().state.folder,
         Some(folder)
     );
+}
+
+#[test]
+fn an_edit_begun_before_a_received_change_is_refused() {
+    let first = Device::new();
+    let second = second_device(&first);
+    let mut session = first.session();
+    let id = first.create(&mut session, "Correo", &[("password", "uno")]);
+    let mut other = second.session();
+    exchange(&first, &second);
+    other.vault_mut().reindex().unwrap();
+    // Someone opens it here, at this revision, and starts typing.
+    let opened = other.vault().open_item(id).unwrap().meta.revision;
+
+    session
+        .vault_mut()
+        .update_item(ItemEdit::new(id, 0).content(first.content("login", &[("password", "dos")])))
+        .unwrap();
+    exchange(&first, &second);
+    // Until it is indexed it is neither shown as it was nor as unknown content.
+    assert!(other.vault().list_items().unwrap().is_empty());
+    assert_eq!(other.vault().opaque_items().unwrap().len(), 1);
+    other.vault_mut().reindex().unwrap();
+    assert!(other.vault().opaque_items().unwrap().is_empty());
+
+    let saved = other.vault_mut().update_item(
+        ItemEdit::new(id, opened).content(second.content("login", &[("password", "tres")])),
+    );
+    assert!(matches!(saved, Err(VaultError::StaleRevision)));
+    let item = other.vault().open_item(id).unwrap();
+    assert!(item.meta.revision > opened);
+    assert_eq!(text(&item.content, "password"), "dos");
+}
+
+#[test]
+fn an_item_is_deleted_while_the_one_linked_to_it_waits_to_be_read() {
+    let first = Device::new();
+    let second = second_device(&first);
+    let mut session = first.session();
+    let gone = first.create(&mut session, "Correo", &[("password", "uno")]);
+    let kept = first.create(&mut session, "Clave", &[("password", "uno")]);
+    let mut other = second.session();
+    exchange(&first, &second);
+    other.vault_mut().reindex().unwrap();
+    other
+        .vault_mut()
+        .update_item(ItemEdit::new(gone, 0).link(Some(kept)))
+        .unwrap();
+    exchange(&second, &first);
+    session.vault_mut().reindex().unwrap();
+
+    let revision = session.vault().item_meta(kept).unwrap().revision;
+    session
+        .vault_mut()
+        .update_item(ItemEdit::new(kept, revision).title("Clave nueva"))
+        .unwrap();
+    let revision = session.vault().item_meta(gone).unwrap().revision;
+    session.vault_mut().remove_item(gone, revision).unwrap();
+    exchange(&first, &second);
+
+    other.vault_mut().reindex().unwrap();
+    assert_eq!(titles(&other), ["Clave nueva"]);
+    assert!(other.vault().list_links().unwrap().is_empty());
+}
+
+#[test]
+fn an_edit_keeps_the_folder_and_the_picture_this_device_does_not_have() {
+    let first = Device::new();
+    let second = second_device(&first);
+    drop(second.session());
+    let work = first.home.create("Ada (work) <ada@work.example>");
+    let mut session = first.session();
+    seal_folders_to(&mut session, &work);
+    let folder = add_folder(&mut session, "Trabajo", None);
+    let picture = EntryIconAsset {
+        id: uuid::Uuid::new_v4(),
+        png: vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 0, 2,
+            0, 0, 5, 0, 1, 122, 94, 171, 63, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ],
+    };
+    let icon = Some(EntryIcon::Image {
+        asset_id: picture.id,
+    });
+    let id = first.create(&mut session, "Correo", &[("password", "uno")]);
+    session
+        .vault_mut()
+        .update_item(
+            ItemEdit::new(id, 0)
+                .folder(Some(folder))
+                .icon(IconChoice::Image(picture)),
+        )
+        .unwrap();
+    exchange(&first, &second);
+
+    let mut other = second.session();
+    other.vault_mut().reindex().unwrap();
+    // The saved index remembers them too.
+    drop(other);
+    let mut other = second.session();
+    other.vault_mut().reindex().unwrap();
+    let meta = other.vault().item_meta(id).unwrap();
+    assert_eq!(meta.state.folder, None, "it shows at the root");
+    // As the editor saves: always with the folder it showed.
+    other
+        .vault_mut()
+        .update_item(
+            ItemEdit::new(id, meta.revision)
+                .folder(None)
+                .content(second.content("login", &[("password", "dos")])),
+        )
+        .unwrap();
+    let revision = other.vault().item_meta(id).unwrap().revision;
+    other
+        .vault_mut()
+        .update_item(ItemEdit::new(id, revision).favorite(true))
+        .unwrap();
+    exchange(&second, &first);
+
+    session.vault_mut().reindex().unwrap();
+    let meta = session.vault().item_meta(id).unwrap();
+    assert!(meta.state.favorite);
+    assert_eq!(meta.state.folder, Some(folder));
+    assert_eq!(meta.state.icon, icon);
+}
+
+#[test]
+fn renaming_a_folder_keeps_the_parent_this_device_does_not_have() {
+    let first = Device::new();
+    let second = second_device(&first);
+    drop(second.session());
+    let work = first.home.create("Ada (work) <ada@work.example>");
+    let mut session = first.session();
+    seal_folders_to(&mut session, &work);
+    let parent = add_folder(&mut session, "Trabajo", None);
+    seal_folders_to(&mut session, &first.key);
+    let child = add_folder(&mut session, "Clientes", Some(parent));
+    exchange(&first, &second);
+
+    let mut other = second.session();
+    other.vault_mut().reindex().unwrap();
+    let renamed = other
+        .vault_mut()
+        .update_folder(FolderEdit::new(child).name("Cuentas"))
+        .unwrap();
+    assert_eq!(renamed.parent_id, None, "it shows at the root");
+    exchange(&second, &first);
+
+    session.vault_mut().reindex().unwrap();
+    let folders = session.vault().list_folders().unwrap();
+    let folder = folders.iter().find(|folder| folder.id == child).unwrap();
+    assert_eq!(folder.name, "Cuentas");
+    assert_eq!(folder.parent_id, Some(parent));
 }
 
 #[test]
