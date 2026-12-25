@@ -13,6 +13,7 @@ use kryptopass_store::trust::SqliteTrustStore;
 use rusqlite::Connection;
 use sha2::Digest;
 use std::{
+    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -617,6 +618,62 @@ fn sqlite_invitation_ledger_hashes_tokens_and_consumes_once_across_restart() {
 }
 
 #[cfg(target_os = "linux")]
+/// Leaves `path` as a power cut during a write does: pages half changed and
+/// the journal that undoes them.
+fn cut_power_during(path: &Path, change: &str) {
+    let copies = ["", "-journal"].map(|suffix| {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    });
+    let connection = Connection::open(path).expect("open database to interrupt");
+    connection
+        .execute_batch(&format!(
+            "PRAGMA cache_size = 1; PRAGMA cache_spill = 1; BEGIN IMMEDIATE; {change}"
+        ))
+        .expect("start the write");
+    let halfway = copies
+        .each_ref()
+        .map(|file| std::fs::read(file).expect("read the interrupted files"));
+    drop(connection);
+    for (file, bytes) in copies.iter().zip(halfway) {
+        std::fs::write(file, bytes).expect("leave the interrupted files");
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
+            .expect("keep them private");
+    }
+}
+
+#[test]
+fn a_power_cut_while_writing_does_not_lose_the_trust_store() {
+    let profile = PrivateTempProfile::new();
+    let local = random_peer();
+    let path = profile.database_path();
+    drop(SqliteTrustStore::open_new(profile.path(), local.device_id()).expect("create database"));
+    let before = std::fs::read(&path).expect("read database");
+
+    cut_power_during(
+        &path,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+         INSERT INTO invitation_ledger SELECT randomblob(16), randomblob(32), i, NULL FROM n;",
+    );
+    assert_ne!(std::fs::read(&path).expect("read database"), before);
+    let store = SqliteTrustStore::open_existing(profile.path(), local.device_id())
+        .expect("open after the power cut");
+    assert!(store.list_trusted_peers().expect("list peers").is_empty());
+    drop(store);
+    let left: i64 = Connection::open(&path)
+        .expect("open database")
+        .query_row("SELECT COUNT(*) FROM invitation_ledger", [], |row| {
+            row.get(0)
+        })
+        .expect("count invitations");
+    assert_eq!(left, 0, "the unfinished write must be undone");
+
+    std::fs::write(&path, b"").expect("leave a creation that never finished");
+    SqliteTrustStore::open_existing(profile.path(), local.device_id())
+        .expect("finish creating the database");
+}
+
 #[test]
 fn sqlite_rejects_corruption_unknown_application_and_schema_without_rewriting() {
     enum DatabaseDamage {

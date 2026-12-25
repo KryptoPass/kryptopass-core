@@ -53,6 +53,15 @@ impl SqliteTrustStore {
         validate_profile_dir(&profile_dir)?;
         let path = profile_dir.join(DATABASE_FILENAME);
         validate_database_file(&path)?;
+        recover_interrupted_write(&path)?;
+        if std::fs::symlink_metadata(&path).is_ok_and(|file| file.len() == 0) {
+            // The computer went off while the database was being created: it
+            // never held a peer.
+            tracing::warn!("trust database was never finished; creating it empty");
+            let mut connection = open_connection(&path)?;
+            configure_connection(&connection)?;
+            initialize_schema(&mut connection, expected_local_device_id)?;
+        }
         validate_database_header_and_sidecars(&path)?;
         let readonly = open_readonly_connection(&path)?;
         configure_readonly_connection(&readonly)?;
@@ -650,6 +659,30 @@ fn validate_database_file(path: &Path) -> Result<(), TrustStoreError> {
     Ok(())
 }
 
+/// Lets SQLite undo a write a power cut left halfway, from its journal.
+fn recover_interrupted_write(path: &Path) -> Result<(), TrustStoreError> {
+    let mut journal = path.as_os_str().to_os_string();
+    journal.push("-journal");
+    let journal = PathBuf::from(journal);
+    match validate_database_file(&journal) {
+        Ok(()) => {}
+        Err(TrustStoreError::MissingDatabase) => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let connection = open_connection(path)?;
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .sql()?;
+    // The first read takes the lock and rolls back what was left.
+    connection
+        .query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .sql()?;
+    tracing::info!("trust database had a journal; SQLite checked it");
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn validate_database_header_and_sidecars(path: &Path) -> Result<(), TrustStoreError> {
     use std::io::Read;
@@ -677,7 +710,8 @@ fn validate_database_header_and_sidecars(path: &Path) -> Result<(), TrustStoreEr
         return Err(TrustStoreError::SchemaMismatch);
     }
 
-    for suffix in ["-wal", "-shm", "-journal"] {
+    // A journal is another process writing, or a leftover SQLite ignores.
+    for suffix in ["-wal", "-shm"] {
         let mut sidecar_name = path.as_os_str().to_os_string();
         sidecar_name.push(suffix);
         match std::fs::symlink_metadata(PathBuf::from(sidecar_name)) {
