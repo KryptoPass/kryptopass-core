@@ -16,6 +16,9 @@ pub enum SessionCloseReason {
     TrustRevoked = 4,
     /// The peer violated the active-session protocol.
     ProtocolError = 5,
+    /// The person removed this pairing on the side that closes. The other side
+    /// drops its half of the pairing too, and nothing else.
+    Unpaired = 6,
 }
 
 impl SessionCloseReason {
@@ -26,6 +29,7 @@ impl SessionCloseReason {
             3 => Some(Self::Superseded),
             4 => Some(Self::TrustRevoked),
             5 => Some(Self::ProtocolError),
+            6 => Some(Self::Unpaired),
             _ => None,
         }
     }

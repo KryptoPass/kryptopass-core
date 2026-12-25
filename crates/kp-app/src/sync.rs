@@ -113,6 +113,15 @@ impl SyncSelection {
     pub fn forget(&self, device: &str) -> Result<()> {
         self.set(device, Vec::new())
     }
+
+    /// Forgets every device, after unpairing them all.
+    pub fn clear(&self) -> Result<()> {
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("could not clear the Sync selection"),
+        }
+    }
 }
 
 /// Indexes the versions that arrived and that this device can open, with

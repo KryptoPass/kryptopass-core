@@ -207,7 +207,7 @@ mod linux {
         );
     }
 
-    fn run_isolated_driver() {
+    fn run_isolated_driver(test: &str) {
         assert!(
             env::var_os(CHILD_ENV).is_none(),
             "outer driver must not inherit the isolated-child flag"
@@ -229,12 +229,7 @@ mod linux {
         command
             .arg("--")
             .arg(test_binary)
-            .args([
-                "--exact",
-                "linux::dev_reset_preserves_keyring_identity_and_rejects_missing_trust_without_marker",
-                "--ignored",
-                "--nocapture",
-            ])
+            .args(["--exact", test, "--ignored", "--nocapture"])
             .current_dir(repository_root())
             .env(CHILD_ENV, "1")
             .env(CHILD_ROOT_ENV, root.path())
@@ -622,8 +617,60 @@ mod linux {
             );
             run_isolated_dev_reset_case(&root);
         } else {
-            run_isolated_driver();
+            run_isolated_driver(
+                "linux::dev_reset_preserves_keyring_identity_and_rejects_missing_trust_without_marker",
+            );
         }
+    }
+
+    #[test]
+    #[ignore = "Requires dbus-run-session and an isolated GNOME Secret Service"]
+    fn a_profile_in_use_resets_and_keeps_its_settings() {
+        if env::var_os(CHILD_ENV).is_none() {
+            run_isolated_driver("linux::a_profile_in_use_resets_and_keeps_its_settings");
+            return;
+        }
+        assert_isolated_child_environment();
+        let daemon = PathBuf::from(env::var_os(CHILD_KEYRING_ENV).expect("keyring daemon path"));
+        let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").expect("runtime directory"));
+        // Where a daemon started by D-Bus looks for this one.
+        run_isolated_secret_service(&daemon, &runtime.join("keyring"));
+        let data = PathBuf::from(env::var_os("XDG_DATA_HOME").expect("data home"));
+        let profile = data.join(PAIRING_PROFILE_DIRECTORY);
+        let mut cleanup = IsolatedKeyringProfileCleanup::new(profile.clone());
+        let host = PeerHost::open_system_profile(&profile).expect("create the profile");
+        let before = host.public_identity().device_id;
+        drop(host);
+
+        let removed = [
+            "internet-routes-v1.json",
+            "peer-routes-v1.json",
+            ".peer-routes-0123456789abcdef.tmp",
+        ];
+        let kept = [
+            "sync-keys-v1.json",
+            "network-settings-v1.json",
+            "bus-grants-v1.json",
+        ];
+        for name in removed.iter().chain(&kept) {
+            write_private_file(&profile.join(name), b"{}");
+        }
+        cleanup.reset().expect("reset a profile in use");
+        for name in removed {
+            assert!(!profile.join(name).exists(), "{name} goes");
+        }
+        for name in kept {
+            assert!(profile.join(name).exists(), "{name} stays");
+        }
+        assert!(PeerHost::system_profile_needs_pairing(&profile).expect("a valid reset profile"));
+
+        let after = PeerHost::open_system_profile(&profile).expect("pair again");
+        assert_ne!(after.public_identity().device_id, before);
+        assert!(after.trusted_peers().expect("trust").is_empty());
+        drop(after);
+        IsolatedKeyringProfileCleanup::new(profile)
+            .reset()
+            .expect("clean up");
     }
 
     #[test]

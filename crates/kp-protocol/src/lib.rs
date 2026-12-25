@@ -1130,7 +1130,7 @@ fn validate_session_pong(value: &proto::SessionPong) -> Result<(), ProtocolError
 }
 
 fn validate_session_close(value: &proto::SessionClose) -> Result<(), ProtocolError> {
-    if !(1..=5).contains(&value.reason) {
+    if !(1..=6).contains(&value.reason) {
         return Err(ProtocolError::InvalidField { field: "reason" });
     }
     Ok(())

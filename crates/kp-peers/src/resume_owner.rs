@@ -5,7 +5,7 @@
 //! Noise XX reconnect. The owner is independent of the Qt dialog lifecycle.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -68,6 +68,25 @@ pub struct ResumeOwnerSnapshot {
     pub profile_error: bool,
     /// Coalesced, secret-free synthetic transfer progress by trusted peer.
     pub synthetic_transfers: BTreeMap<DeviceId, (u64, SyntheticTransferProgress)>,
+    /// Devices that removed this pairing on their side. Their half here is
+    /// still stored; the application forgets it.
+    pub unpaired: BTreeSet<DeviceId>,
+}
+
+/// Which pairings the person removes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unpairing {
+    One(DeviceId),
+    All,
+}
+
+impl Unpairing {
+    fn includes(self, peer: DeviceId) -> bool {
+        match self {
+            Self::One(removed) => removed == peer,
+            Self::All => true,
+        }
+    }
 }
 
 /// Handle to the process-owned listener and inbound session supervisor.
@@ -91,6 +110,10 @@ struct AcceptPolicy {
     negotiating: HashSet<DeviceId>,
     failures: HashMap<DeviceId, VecDeque<StdInstant>>,
     cooling_until: HashMap<DeviceId, StdInstant>,
+    /// What the shutdown under way removes, if it is for that.
+    unpairing: Option<Unpairing>,
+    /// Devices whose session closed telling them they were removed.
+    told: HashSet<DeviceId>,
 }
 
 enum OwnerCommand {
@@ -346,6 +369,60 @@ impl ResumeProcessOwner {
             policy.suppressed.remove(&peer);
         }
         let _ = self.inner.commands.try_send(OwnerCommand::Allow(peer));
+    }
+
+    /// Makes the next shutdown tell the devices of `removed` that are connected
+    /// to drop their half of the pairing. Call it before shutting down.
+    pub fn unpair_on_shutdown(&self, removed: Unpairing) {
+        if let Ok(mut policy) = self.inner.policy.lock() {
+            policy.unpairing = Some(removed);
+        }
+    }
+
+    /// Closes a session the application holds itself, as the first one after
+    /// pairing, telling the device if its pairing is being removed.
+    pub async fn close_session(&self, peer: DeviceId, handle: &mut SessionHandle) {
+        let removed = self.inner.policy.lock().is_ok_and(|policy| {
+            policy
+                .unpairing
+                .is_some_and(|unpairing| unpairing.includes(peer))
+        });
+        let _ = handle.disconnect(if removed {
+            SessionCloseReason::Unpaired
+        } else {
+            SessionCloseReason::UserRequested
+        });
+        handle.wait_closed().await;
+        if removed
+            && closed_unpaired(handle)
+            && let Ok(mut policy) = self.inner.policy.lock()
+        {
+            policy.told.insert(peer);
+        }
+    }
+
+    /// Reports, if so, that the device of a session the application holds
+    /// removed this pairing. For a session that the other side closed.
+    pub fn session_ended(&self, peer: DeviceId, handle: &SessionHandle) {
+        if !closed_unpaired(handle) {
+            return;
+        }
+        if let Ok(mut policy) = self.inner.policy.lock() {
+            policy.suppressed.insert(peer);
+        }
+        self.inner.snapshots.send_modify(|snapshot| {
+            snapshot.unpaired.insert(peer);
+        });
+    }
+
+    /// The devices told by [`Self::unpair_on_shutdown`]; complete once the
+    /// shutdown finished.
+    pub fn told_unpaired(&self) -> HashSet<DeviceId> {
+        self.inner
+            .policy
+            .lock()
+            .map(|policy| policy.told.clone())
+            .unwrap_or_default()
     }
 
     /// Requests listener/session shutdown and waits for all owned sessions to
@@ -648,10 +725,24 @@ async fn run_owner(
         }
     }
     let mut drains = tokio::task::JoinSet::new();
-    for (_, mut session) in state.sessions.drain() {
-        let _ = session.handle.disconnect(SessionCloseReason::AppClosing);
+    let unpairing = policy.lock().ok().and_then(|current| current.unpairing);
+    for (peer, mut session) in state.sessions.drain() {
+        let removed = unpairing.is_some_and(|unpairing| unpairing.includes(peer));
+        let reason = if removed {
+            SessionCloseReason::Unpaired
+        } else {
+            SessionCloseReason::AppClosing
+        };
+        let _ = session.handle.disconnect(reason);
+        let policy = Arc::clone(&policy);
         drains.spawn(async move {
             let _ = timeout(SESSION_DRAIN_TIMEOUT, session.handle.wait_closed()).await;
+            if closed_unpaired(&session.handle)
+                && let Ok(mut current) = policy.lock()
+            {
+                tracing::info!("A connected device was told it is no longer paired");
+                current.told.insert(peer);
+            }
         });
     }
     while drains.join_next().await.is_some() {}
@@ -660,6 +751,17 @@ async fn run_owner(
         snapshot.ready = None;
         snapshot.devices = None;
     });
+}
+
+/// Whether the session ended because one side removed the pairing.
+fn closed_unpaired(handle: &SessionHandle) -> bool {
+    matches!(
+        *handle.subscribe_lifecycle().borrow(),
+        Some(SessionEvent::Disconnected {
+            reason: SessionCloseReason::Unpaired,
+            ..
+        })
+    )
 }
 
 impl OwnerRuntime {
@@ -806,7 +908,9 @@ impl OwnerRuntime {
         });
         self.bind_listener().await;
         let ready = self.ready.clone().ok_or(super::PeerError::Profile)?;
+        let unpaired = snapshots.borrow().unpaired.clone();
         snapshots.send_replace(ResumeOwnerSnapshot {
+            unpaired,
             ready: Some(ready.clone()),
             devices: Some(ready.devices.snapshot()),
             profile_error: false,
@@ -888,7 +992,9 @@ impl OwnerRuntime {
         };
         self.ready = Some(ready.clone());
         self.last_snapshot_revision = ready.devices.snapshot().revision;
+        let unpaired = snapshots.borrow().unpaired.clone();
         snapshots.send_replace(ResumeOwnerSnapshot {
+            unpaired,
             ready: Some(ready.clone()),
             devices: Some(ready.devices.snapshot()),
             profile_error: false,
@@ -1390,11 +1496,23 @@ impl OwnerRuntime {
                     .get(&peer)
                     .is_some_and(|session| session.handle.generation() == generation)
                 {
+                    let mut unpaired = false;
                     if let Some(mut session) = self.sessions.remove(&peer) {
                         let _ = timeout(SESSION_DRAIN_TIMEOUT, session.handle.wait_closed()).await;
+                        // Only the other side closes so while the owner runs.
+                        unpaired = closed_unpaired(&session.handle);
                     }
                     if let Ok(mut current) = policy.lock() {
                         current.active.remove(&peer);
+                        if unpaired {
+                            current.suppressed.insert(peer);
+                        }
+                    }
+                    if unpaired {
+                        tracing::info!("A device removed this pairing on its side");
+                        snapshots.send_modify(|snapshot| {
+                            snapshot.unpaired.insert(peer);
+                        });
                     }
                     self.publish_ready(snapshots);
                 }

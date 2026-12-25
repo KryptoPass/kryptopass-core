@@ -13,7 +13,7 @@ pub use network_privacy::{
 };
 pub use profile_trust::ProfileTrust;
 pub use resume_owner::{
-    ResumeOwnerReady, ResumeOwnerSnapshot, ResumeProcessOwner, SyncBinder,
+    ResumeOwnerReady, ResumeOwnerSnapshot, ResumeProcessOwner, SyncBinder, Unpairing,
     spawn_resume_process_owner,
 };
 
@@ -423,8 +423,8 @@ impl PeerHost {
             .map_err(map_forget_trust_error)
     }
 
-    /// Resets only this pairing profile's OS keyring identity, trust DB,
-    /// and local device-label DB. It never touches the vault, OpenPGP keys, or
+    /// Resets only this pairing profile's OS keyring identity, trust DB, route
+    /// books and local device-label DB. It never touches the vault, OpenPGP keys, or
     /// GnuPG directory. Call only after dropping the `PeerHost`, stopping all
     /// sessions, and serializing profile operations.
     ///
@@ -1250,14 +1250,15 @@ fn validate_reset_profile_artifacts(
                     }
                     validate_private_artifact(&path, 16 * 1024 * 1024)?;
                 }
-                "internet-routes-v1.json" => {
+                "internet-routes-v1.json" | "peer-routes-v1.json" => {
                     if reset_ready_only {
                         return Err(PeerError::Profile);
                     }
                     validate_private_artifact(&path, 1024 * 1024)?;
                 }
                 temporary
-                    if temporary.starts_with(".internet-routes-")
+                    if (temporary.starts_with(".internet-routes-")
+                        || temporary.starts_with(".peer-routes-"))
                         && temporary.ends_with(".tmp") =>
                 {
                     if reset_ready_only {
@@ -1274,7 +1275,10 @@ fn validate_reset_profile_artifacts(
                     }
                     validate_private_artifact(&path, 1024 * 1024)?;
                 }
-                _ => return Err(PeerError::Profile),
+                // Settings kept next to the pairing (network, Sync keys, bus
+                // grants) authorize nobody. A reset leaves them alone, and a
+                // new one must not make it fail.
+                _ => {}
             }
         }
         if reset_ready_only && !marker_found {

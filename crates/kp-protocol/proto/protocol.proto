@@ -255,7 +255,8 @@ message SessionPong {
 
 message SessionClose {
   uint32 reason = 1;              // 1 user, 2 app closing, 3 superseded,
-                                 // 4 trust revoked, 5 protocol error; others invalid
+                                 // 4 trust revoked, 5 protocol error, 6 unpaired
+                                 // by the person; others invalid
 }
 
 // Debug-only synthetic fixture transfer; never enables production key export.

@@ -344,6 +344,86 @@ async fn connected_lifecycle_does_not_end_session_when_watcher_is_already_subscr
 }
 
 #[tokio::test]
+async fn a_device_that_unpairs_is_reported_and_not_accepted_again() {
+    let paired = pair_two_ephemeral_devices().await;
+    let owner_public = paired.owner_identity.public_identity();
+    let peer_public = paired.peer_identity.public_identity();
+    let owner_directory = DeviceDirectory::new(paired.owner_identity.device_id());
+    owner_directory
+        .replace_trusted(vec![peer_public])
+        .expect("trust only the ephemeral peer identity");
+    let peer_directory = DeviceDirectory::new(paired.peer_identity.device_id());
+    peer_directory
+        .replace_trusted(vec![owner_public])
+        .expect("trust only the ephemeral owner identity");
+    let owner_session = start_session(
+        owner_directory.clone(),
+        paired.owner_session,
+        paired.owner_identity.device_id(),
+        peer_public,
+    )
+    .expect("start owner-side authenticated session");
+    let mut harness = start_owner_watcher(
+        &paired._owner_profile,
+        owner_directory.clone(),
+        peer_public,
+        owner_session,
+    );
+
+    // The owner hello is queued, but the peer session has not been started yet.
+    // Give the spawned watcher time to subscribe before the peer publishes Connected.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let peer_session = start_session(
+        peer_directory,
+        paired.peer_session,
+        paired.peer_identity.device_id(),
+        owner_public,
+    )
+    .expect("start peer-side authenticated session");
+    wait_until_connected(
+        &harness
+            .runtime
+            .sessions
+            .get(&harness.peer_id)
+            .expect("owner retains the session")
+            .handle,
+    )
+    .await;
+    wait_until_connected(&peer_session).await;
+
+    let mut peer_session = peer_session;
+    peer_session
+        .disconnect(SessionCloseReason::Unpaired)
+        .expect("the peer removes the pairing");
+    let ended = timeout(Duration::from_secs(3), harness.command_receiver.recv())
+        .await
+        .expect("the close reaches the owner")
+        .expect("owner command channel remains open");
+    harness
+        .runtime
+        .handle_command(ended, &harness.snapshots, &harness.policy)
+        .await;
+    assert!(
+        harness
+            .snapshots
+            .borrow()
+            .unpaired
+            .contains(&harness.peer_id)
+    );
+    assert!(
+        harness
+            .policy
+            .lock()
+            .expect("owner accept policy lock")
+            .suppressed
+            .contains(&harness.peer_id)
+    );
+    peer_session.wait_closed().await;
+    // The side that removed it knows that the other was told.
+    assert!(super::closed_unpaired(&peer_session));
+}
+
+#[tokio::test]
 async fn connected_lifecycle_already_published_before_subscription_keeps_session_owned() {
     let paired = pair_two_ephemeral_devices().await;
     let owner_public = paired.owner_identity.public_identity();
