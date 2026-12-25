@@ -53,8 +53,8 @@ use kryptopass_identity::{DeviceId, PublicIdentity};
 use kryptopass_pairing::{EstablishedSession, PairingError};
 use kryptopass_protocol::{Channel, MessagePayload, proto};
 use kryptopass_sync::{
-    Fingerprint, KeyTrust, SyncOutbound, SyncProgress, SyncSession, SyncSessionError, SyncStore,
-    TrustSource,
+    Fingerprint, KeyTrust, SyncOutbound, SyncProgress, SyncRetry, SyncSession, SyncSessionError,
+    SyncStore, TrustSource,
 };
 use kryptopass_transport::PeerTransport;
 pub use kryptopass_transport::{ConnectionFamily, ConnectionInfo, ConnectionRoute};

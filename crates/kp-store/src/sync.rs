@@ -101,6 +101,17 @@ impl SqliteStore {
     }
 }
 
+fn count(
+    connection: &Connection,
+    query: &str,
+    params: impl rusqlite::Params,
+) -> StoreResult<usize> {
+    let count: i64 = connection
+        .query_row(query, params, |row| row.get(0))
+        .sql()?;
+    usize::try_from(count).map_err(|_| crate::convert::corrupt("object count"))
+}
+
 struct Done {
     outcome: ApplyOutcome,
     purged: bool,
@@ -108,10 +119,12 @@ struct Done {
 
 /// Writes what a plan decided.
 fn carry_out(transaction: &Transaction<'_>, plan: ApplyPlan) -> Result<Done, SyncError> {
-    let outcome = ApplyOutcome {
+    let mut outcome = ApplyOutcome {
         inserted: plan.deletions.len() + plan.versions.len(),
         skipped: plan.skipped,
         set_aside: plan.set_aside.len(),
+        deletions: plan.deletions.len(),
+        removed: 0,
     };
     set_aside::release(transaction, &plan.released).map_err(storage)?;
     set_aside::update(transaction, &plan.still_waiting).map_err(storage)?;
@@ -121,6 +134,12 @@ fn carry_out(transaction: &Transaction<'_>, plan: ApplyPlan) -> Result<Done, Syn
     for deletion in &plan.deletions {
         let record = record_text(&deletion.record_id)?;
         recovery::keep(transaction, &record, &deletion.author)?;
+        outcome.removed += count(
+            transaction,
+            "SELECT COUNT(*) FROM versions WHERE record_id = ?1",
+            [&record],
+        )
+        .map_err(storage)?;
         match deletion.record_kind {
             RecordKind::Item => write::purge_record(transaction, &record),
             RecordKind::Folder => write::purge_folder(transaction, &record),
@@ -164,15 +183,16 @@ impl SyncStore for SqliteStore {
 
     fn object_count(&self) -> Result<usize, SyncError> {
         self.sync_read(|connection| {
-            let count: i64 = connection
-                .query_row(
-                    "SELECT (SELECT COUNT(*) FROM versions) + (SELECT COUNT(*) FROM deletions)",
-                    [],
-                    |row| row.get(0),
-                )
-                .sql()?;
-            usize::try_from(count).map_err(|_| crate::convert::corrupt("object count"))
+            count(
+                connection,
+                "SELECT (SELECT COUNT(*) FROM versions) + (SELECT COUNT(*) FROM deletions)",
+                [],
+            )
         })
+    }
+
+    fn deletion_count(&self) -> Result<usize, SyncError> {
+        self.sync_read(|connection| count(connection, "SELECT COUNT(*) FROM deletions", []))
     }
 
     fn version(&self, id: &Id) -> Result<Option<Version>, SyncError> {
@@ -268,6 +288,8 @@ impl SyncStore for SqliteStore {
             let plan = plan_apply(&View(&transaction), authority, Batch::default(), waiting)?;
             let done = carry_out(&transaction, plan)?;
             total.inserted += done.outcome.inserted;
+            total.deletions += done.outcome.deletions;
+            total.removed += done.outcome.removed;
             purged |= done.purged;
         }
         recovery::prune(&transaction).map_err(storage)?;

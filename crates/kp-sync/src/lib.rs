@@ -7,6 +7,7 @@
 
 mod model;
 mod plan;
+mod retry;
 mod session;
 mod store;
 mod trust;
@@ -14,6 +15,7 @@ mod wire;
 
 pub use model::*;
 pub use plan::*;
+pub use retry::*;
 pub use session::*;
 pub use store::*;
 pub use trust::*;

@@ -278,8 +278,8 @@ pub fn seed(node: &mut Node, objects: Vec<(Version, Vec<u8>)>, authors: &[&Devic
     assert_eq!(outcome.inserted + outcome.skipped, expected);
 }
 
-/// Runs one round to completion, handing each message to the other side.
-pub fn round(lab: &Lab, a_keys: &[u8], b_keys: &[u8]) {
+/// Opens both ends of a session, each on its own handle of its store.
+fn open(lab: &Lab, a_keys: &[u8], b_keys: &[u8]) -> (SyncSession, SyncSession) {
     let open = |node: &Node, peer: &Node, keys: &[u8]| {
         SyncSession::new(
             Box::new(
@@ -294,10 +294,26 @@ pub fn round(lab: &Lab, a_keys: &[u8], b_keys: &[u8]) {
         )
         .expect("start session")
     };
-    let mut first = open(&lab.a, &lab.b, a_keys);
-    let mut second = open(&lab.b, &lab.a, b_keys);
+    (open(&lab.a, &lab.b, a_keys), open(&lab.b, &lab.a, b_keys))
+}
+
+/// Both ends of a session that keeps running rounds.
+pub fn live(lab: &Lab, keys: &[u8]) -> (SyncSession, SyncSession) {
+    let (mut first, mut second) = open(lab, keys, keys);
+    first.enable_continuous_rounds().expect("continuous");
+    second.enable_continuous_rounds().expect("continuous");
+    (first, second)
+}
+
+/// Runs one round to completion, handing each message to the other side.
+pub fn round(lab: &Lab, a_keys: &[u8], b_keys: &[u8]) {
+    let (mut first, mut second) = open(lab, a_keys, b_keys);
+    settle(&mut first, &mut second, Instant::now());
+}
+
+/// Hands messages over until neither side has more to say.
+pub fn settle(first: &mut SyncSession, second: &mut SyncSession, now: Instant) {
     for _ in 0..10_000 {
-        let now = Instant::now();
         let mut moved = false;
         while let Some(message) = first.poll_output(now).expect("first output") {
             let (kind, payload) = message.into_message();

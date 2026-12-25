@@ -4,9 +4,11 @@
 
 mod support;
 
-use kryptopass_sync::{Batch, SyncStore};
+use kryptopass_protocol::proto;
+use kryptopass_sync::{Batch, SyncOutbound, SyncSession, SyncSessionError, SyncStore};
 use std::sync::Arc;
-use support::{deletion, lab, named, receive, round, seed, version};
+use std::time::{Duration, Instant};
+use support::{authority, deletion, lab, live, named, receive, round, seed, settle, version};
 
 #[test]
 fn versions_travel_with_their_ancestors_and_blobs_in_both_directions() {
@@ -135,4 +137,79 @@ fn a_deletion_mark_removes_everything_and_stops_old_versions() {
         lab.b.store.version(&[1; 16]).expect("read").is_none(),
         "an old version cannot bring it back"
     );
+}
+
+#[test]
+fn a_deletion_is_sent_even_when_the_count_does_not_move() {
+    let mut lab = lab("hidden-deletion");
+    let author = Arc::clone(&lab.a.identity);
+    seed(
+        &mut lab.a,
+        vec![version(&author, 1, 1, &[], &[0xe1])],
+        &[&author],
+    );
+    let (mut first, mut second) = live(&lab, &[0xe1]);
+    let now = Instant::now();
+    settle(&mut first, &mut second, now);
+    assert!(!first.has_uncovered_local_changes().expect("compare"));
+    assert!(!second.has_uncovered_local_changes().expect("compare"));
+
+    // One version goes and its mark comes: as many objects as before.
+    let before = lab.a.store.object_count().expect("count");
+    let elsewhere = lab.b.identity.device_id();
+    let allowed = authority(&lab.a);
+    let batch = Batch {
+        deletions: vec![deletion(&author, 1, &[0xe1])],
+        ..Batch::default()
+    };
+    lab.a
+        .store
+        .apply(batch, &elsewhere, &allowed)
+        .expect("delete");
+    assert_eq!(lab.a.store.object_count().expect("count"), before);
+    assert!(first.has_uncovered_local_changes().expect("compare"));
+
+    assert!(first.request_round());
+    settle(&mut first, &mut second, now + Duration::from_secs(2));
+    assert!(lab.b.store.deletion(&[1; 16]).expect("read").is_some());
+    // What a round itself deletes is no change of the other side.
+    assert!(!first.has_uncovered_local_changes().expect("compare"));
+    assert!(!second.has_uncovered_local_changes().expect("compare"));
+}
+
+#[test]
+fn a_failed_round_starts_again_with_a_peer_left_halfway() {
+    let mut lab = lab("restart");
+    let author = Arc::clone(&lab.a.identity);
+    let objects = (1..=40)
+        .map(|id| version(&author, id, id, &[], &[0xe1]))
+        .collect();
+    seed(&mut lab.a, objects, &[&author]);
+    let (mut first, mut second) = live(&lab, &[0xe1]);
+    let now = Instant::now();
+    let hand_over = |from: &mut SyncSession, to: &mut SyncSession| {
+        while let Some(message) = from.poll_output(now).expect("output") {
+            let (kind, payload) = message.into_message();
+            to.handle_message(kind, payload, now).expect("accepts");
+        }
+    };
+    hand_over(&mut first, &mut second);
+    let late = second.poll_output(now).expect("output").expect("a hello");
+    let (kind, payload) = late.into_message();
+    first
+        .handle_message(kind, payload, now)
+        .expect("accepts the hello");
+    let stale = second.poll_output(now).expect("output").expect("trust");
+
+    let (kind, payload) = SyncOutbound::Ack(proto::SyncAck::default()).into_message();
+    let failure = first.handle_message(kind, payload, now);
+    assert_eq!(failure, Err(SyncSessionError::Protocol));
+    first.restart(now).expect("start again");
+    let (kind, payload) = stale.into_message();
+    first
+        .handle_message(kind, payload, now)
+        .expect("what was on its way is skipped");
+    settle(&mut first, &mut second, now);
+    assert!(first.is_complete() && second.is_complete());
+    assert_eq!(lab.b.store.object_count().expect("count"), 40);
 }

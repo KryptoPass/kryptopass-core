@@ -12,8 +12,9 @@ pub(super) struct SyncLink {
     /// draining worker output and observing cancellation instead of treating
     /// an ordinary scheduler or SQLite delay as a malformed peer message.
     pub(super) pending_input: Option<(SyncWorkerInput, Instant)>,
-    /// A Sync failure suspends Sync for the rest of this session instead of
-    /// closing it; only revoked trust still ends the authenticated connection.
+    /// The worker ended, so Sync stays off for the rest of this session. With
+    /// continuous rounds it starts again by itself after a failure; only
+    /// revoked trust ends the authenticated connection.
     suspended: bool,
 }
 
@@ -64,7 +65,11 @@ impl SyncLink {
             Err(StdTrySendError::Full(input)) if Instant::now() < deadline => {
                 self.pending_input = Some((input, deadline));
             }
-            Err(_) => self.suspend("worker input queue full past its deadline or closed"),
+            Err(StdTrySendError::Full(_)) => {
+                tracing::warn!("Sync input queue full past its deadline; the round starts again");
+                worker.report_lost_input();
+            }
+            Err(StdTrySendError::Disconnected(_)) => self.suspend("worker closed"),
         }
         Ok(())
     }

@@ -13,7 +13,7 @@ use crate::model::{
     fresh_id, is_zero_id,
 };
 use crate::plan::verify_batch;
-use crate::store::{Index, SyncStore, VersionMeta, route, vouched};
+use crate::store::{ApplyOutcome, Index, SyncStore, VersionMeta, route, vouched};
 use crate::trust::{Authority, KeyTrust, SYNC_MAX_STATEMENTS, Statements};
 use crate::wire::{
     Batch, decode_batch, decode_statements, encode_batch, encode_certificate, encode_revocation,
@@ -234,6 +234,23 @@ impl Statement {
     }
 }
 
+/// How much the store holds. Deletion marks count apart: one can take out as
+/// many versions as were written since, and the total would not move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stored {
+    /// Versions, deletion marks and statements.
+    total: usize,
+    deletions: usize,
+}
+
+impl Stored {
+    /// Adds what this session itself wrote.
+    fn cover(&mut self, outcome: &ApplyOutcome) {
+        self.total = (self.total + outcome.inserted).saturating_sub(outcome.removed);
+        self.deletions += outcome.deletions;
+    }
+}
+
 struct FrozenSnapshot {
     snapshot_id: Id,
     /// Who signed anything offered to this peer.
@@ -299,8 +316,10 @@ pub struct SyncSession {
     round_requested: bool,
     round_starts: VecDeque<Instant>,
     round_number: u64,
-    baseline_object_count: Option<usize>,
-    round_inserted_count: usize,
+    /// What the store held at this round's snapshot plus what the round wrote.
+    covered: Option<Stored>,
+    /// After a restart, what the peer sent before its new hello is stale.
+    skip_until_hello: bool,
     remote_hello_received: bool,
     /// Keys both devices are certified for: the only ones that route anything.
     certified_keys: Vec<Fingerprint>,
@@ -431,8 +450,8 @@ impl SyncSession {
             round_requested: false,
             round_starts: VecDeque::from([now]),
             round_number: 1,
-            baseline_object_count: None,
-            round_inserted_count: 0,
+            covered: None,
+            skip_until_hello: false,
             remote_hello_received: false,
             certified_keys: Vec::new(),
             remote_statements: Statements::default(),
@@ -506,6 +525,30 @@ impl SyncSession {
         self.round_requested = true;
         debug!(round = self.round_number, "Sync next round requested");
         true
+    }
+
+    /// Starts a new round after a failure, on the same connection. What was
+    /// received stays stored, so it goes on from there.
+    pub fn restart(&mut self, now: Instant) -> Result<(), SyncSessionError> {
+        if !self.continuous_rounds {
+            return Err(SyncSessionError::Protocol);
+        }
+        self.trim_round_start_window(now);
+        if self.round_starts.len() >= SESSION_MAX_ROUNDS_PER_WINDOW {
+            return Err(SyncSessionError::Capacity);
+        }
+        if let Err(error) = self.ensure_session_trusted() {
+            return self.fail(error);
+        }
+        self.failed = false;
+        self.failure = None;
+        self.reset_round_state(now);
+        self.round_starts.push_back(now);
+        self.skip_until_hello = true;
+        match self.queue_hello() {
+            Ok(()) => Ok(()),
+            Err(error) => self.fail(error),
+        }
     }
 
     /// Returns whether objects committed after this round's frozen snapshot
@@ -623,12 +666,17 @@ impl SyncSession {
         now: Instant,
     ) -> Result<(), SyncSessionError> {
         self.check_time(now)?;
-        if self.complete {
-            if self.continuous_rounds && message_type == proto::MessageType::SyncHello {
+        if message_type == proto::MessageType::SyncHello {
+            self.skip_until_hello = false;
+            // Halfway through a round it means the peer started again.
+            if self.continuous_rounds && (self.complete || self.remote_hello_received) {
                 self.begin_peer_requested_round(now)?;
-            } else {
-                return self.fail(SyncSessionError::Protocol);
             }
+        } else if self.skip_until_hello {
+            return Ok(());
+        }
+        if self.complete {
+            return self.fail(SyncSessionError::Protocol);
         } else if self.failed {
             return self.fail(self.failure.unwrap_or(SyncSessionError::Protocol));
         }
@@ -892,10 +940,9 @@ impl SyncSession {
             "Sync learned device certificates"
         );
         self.store.add_statements(&news).map_err(map_sync_error)?;
-        self.round_inserted_count = self
-            .round_inserted_count
-            .checked_add(news.len())
-            .ok_or(SyncSessionError::Capacity)?;
+        if let Some(covered) = self.covered.as_mut() {
+            covered.total += news.len();
+        }
         self.refresh_authority()
     }
 
@@ -921,10 +968,9 @@ impl SyncSession {
                 inserted = outcome.inserted,
                 "Sync applied what was set aside"
             );
-            self.round_inserted_count = self
-                .round_inserted_count
-                .checked_add(outcome.inserted)
-                .ok_or(SyncSessionError::Capacity)?;
+            if let Some(covered) = self.covered.as_mut() {
+                covered.cover(&outcome);
+            }
         }
         Ok(())
     }
@@ -1050,9 +1096,6 @@ impl SyncSession {
     }
 
     fn begin_peer_requested_round(&mut self, now: Instant) -> Result<(), SyncSessionError> {
-        if !self.continuous_rounds || !self.complete {
-            return self.fail(SyncSessionError::Protocol);
-        }
         self.trim_round_start_window(now);
         if self.round_starts.len() >= SESSION_MAX_ROUNDS_PER_WINDOW {
             return self.fail(SyncSessionError::Capacity);
@@ -1107,8 +1150,7 @@ impl SyncSession {
         self.started_at = now;
         self.last_activity = now;
         self.round_requested = false;
-        self.baseline_object_count = None;
-        self.round_inserted_count = 0;
+        self.covered = None;
         self.remote_hello_received = false;
         self.certified_keys.clear();
         self.remote_statements = Statements::default();
@@ -1143,23 +1185,10 @@ impl SyncSession {
     }
 
     fn has_uncovered_local_changes_inner(&self) -> Result<bool, SyncSessionError> {
-        let Some(baseline) = self.baseline_object_count else {
-            return Ok(false);
-        };
-        let covered = baseline
-            .checked_add(self.round_inserted_count)
-            .ok_or(SyncSessionError::Capacity)?;
-        let current = self.stored_count()?;
-        // Permanent deletions purge versions, so the count can drop: a received deletion (a
-        // removed folder, say) or one made here. Any difference is a change to cover with one
-        // more round, whose baseline is the new count; it is never a storage fault.
-        if current < covered {
-            debug!(
-                current,
-                covered, "Sync object count dropped after a deletion"
-            );
+        match self.covered {
+            Some(covered) => Ok(self.stored()? != covered),
+            None => Ok(false),
         }
-        Ok(current != covered)
     }
 
     fn on_manifest(&mut self, manifest: proto::SyncManifest) -> Result<(), SyncSessionError> {
@@ -1497,10 +1526,9 @@ impl SyncSession {
                 "Sync objects set aside: no proof or permission"
             );
         }
-        self.round_inserted_count = self
-            .round_inserted_count
-            .checked_add(outcome.inserted)
-            .ok_or(SyncSessionError::Capacity)?;
+        if let Some(covered) = self.covered.as_mut() {
+            covered.cover(&outcome);
+        }
         self.inbound_objects
             .extend(keys.into_iter().map(|(key, _)| key));
         debug!(
@@ -1556,18 +1584,21 @@ impl SyncSession {
     }
 
     /// Objects and statements stored: a new certificate also starts a round.
-    fn stored_count(&self) -> Result<usize, SyncSessionError> {
+    fn stored(&self) -> Result<Stored, SyncSessionError> {
+        let deletions = self.store.deletion_count().map_err(map_sync_error)?;
         let objects = self.store.object_count().map_err(map_sync_error)?;
         let statements = self.store.statements().map_err(map_sync_error)?;
-        Ok(objects + statements.len())
+        Ok(Stored {
+            total: objects + statements.len(),
+            deletions,
+        })
     }
 
     /// Freezes what this side offers. A write committed meanwhile belongs to
     /// the next round.
     fn freeze_local_snapshot(&mut self) -> Result<(), SyncSessionError> {
         // Counted before reading, so a write made meanwhile shows as a change.
-        self.baseline_object_count = Some(self.stored_count()?);
-        self.round_inserted_count = 0;
+        self.covered = Some(self.stored()?);
         let index = self.store.index().map_err(map_sync_error)?;
         if index.versions.len() + index.deletions.len() > SESSION_MAX_KNOWN_OBJECTS {
             return Err(SyncSessionError::Capacity);

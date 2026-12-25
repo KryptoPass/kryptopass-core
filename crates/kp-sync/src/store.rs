@@ -54,6 +54,10 @@ pub struct ApplyOutcome {
     pub skipped: usize,
     /// Objects kept out of the graph for lack of proof or permission.
     pub set_aside: usize,
+    /// How many of `inserted` are deletion marks.
+    pub deletions: usize,
+    /// Versions the deletion marks took out.
+    pub removed: usize,
 }
 
 /// Storage for Sync. Every method sees one consistent state.
@@ -63,6 +67,9 @@ pub trait SyncStore {
 
     /// How many versions and deletion marks are stored.
     fn object_count(&self) -> Result<usize, SyncError>;
+
+    /// How many of them are deletion marks.
+    fn deletion_count(&self) -> Result<usize, SyncError>;
 
     fn version(&self, id: &Id) -> Result<Option<Version>, SyncError>;
 

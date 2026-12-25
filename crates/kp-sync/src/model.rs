@@ -42,7 +42,7 @@ pub const SYNC_MAX_OBJECTS_PER_BATCH: usize = 32;
 pub const SYNC_MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 
 /// Maximum versions and deletion marks one store offers to a peer.
-pub const SYNC_MAX_OBJECTS: usize = 10_000;
+pub const SYNC_MAX_OBJECTS: usize = 100_000;
 
 const VERSION_DOMAIN: &[u8] = b"org.kryptopass.sync.version\0";
 const DELETION_DOMAIN: &[u8] = b"org.kryptopass.sync.deletion\0";
