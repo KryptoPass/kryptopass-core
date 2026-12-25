@@ -150,6 +150,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
             title,
             folder,
             content,
+            recipients,
             icon: icon_choice,
             link,
             favorite,
@@ -186,6 +187,13 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         }
         if let LinkChange::Set(target) = link {
             self.check_link(id, meta.state.trashed, target)?;
+        }
+
+        let recipients = recipients.filter(|chosen| *chosen != meta.state.recipients);
+        let shared_anew = recipients.is_some();
+        if let Some(recipients) = recipients {
+            self.cipher.check_recipients(&recipients)?;
+            meta.state.recipients = recipients;
         }
 
         let templates = Arc::clone(&self.templates);
@@ -228,7 +236,17 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         // `parents` was built from the head being replaced.
         meta.head = VersionId::new();
 
-        let ciphertext = resealed.map_or(ciphertext, |(ciphertext, _, _)| ciphertext);
+        let ciphertext = match resealed {
+            Some((ciphertext, _, _)) => ciphertext,
+            // As opaque bytes, so an item whose template version is no longer
+            // supported can still be shared or rescued.
+            None if shared_anew => {
+                let plaintext = self.cipher.decrypt(&ciphertext)?;
+                self.cipher
+                    .encrypt(plaintext.as_slice(), &meta.state.recipients)?
+            }
+            None => ciphertext,
+        };
         let sealed_state = self.seal(&meta.state)?;
         self.store.commit(Change::PutItem(Box::new(PutItem {
             sealed_state,
@@ -246,6 +264,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
             revision = meta.revision,
             conflicted = meta.conflicted,
             merged = merge_with.is_some(),
+            shared_anew,
             "item updated"
         );
         Ok(meta)
@@ -263,7 +282,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
 
     /// Puts back the folder the item names when this device does not know it,
     /// so writing a version here does not take the item out of it elsewhere.
-    pub(super) fn keep_wanted_folder(&self, meta: &mut ItemMeta) -> Result<(), VaultError> {
+    fn keep_wanted_folder(&self, meta: &mut ItemMeta) -> Result<(), VaultError> {
         if meta.state.folder.is_none() {
             meta.state.folder = self.store.wanted_folder(meta.head)?;
         }

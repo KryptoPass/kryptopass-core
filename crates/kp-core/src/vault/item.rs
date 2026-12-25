@@ -51,8 +51,8 @@ pub struct Item {
 
 /// Changes to an existing item, based on the revision that was opened.
 ///
-/// Only what is set changes. Without new content the payload is not
-/// decrypted, so flags, title and folder change without touching the key.
+/// Only what is set changes. Without new content or recipients the payload is
+/// not decrypted, so flags, title and folder change without touching the key.
 #[must_use]
 pub struct ItemEdit {
     pub(super) id: SecretId,
@@ -60,6 +60,7 @@ pub struct ItemEdit {
     pub(super) title: Option<String>,
     pub(super) folder: Option<Option<FolderId>>,
     pub(super) content: Option<ItemContent>,
+    pub(super) recipients: Option<RecipientSet>,
     pub(super) icon: Option<IconChoice>,
     pub(super) link: LinkChange,
     pub(super) favorite: Option<bool>,
@@ -73,6 +74,7 @@ impl ItemEdit {
         self.title.is_none()
             && self.folder.is_none()
             && self.content.is_none()
+            && self.recipients.is_none()
             && self.icon.is_none()
             && self.link == LinkChange::Keep
             && self.favorite.is_none()
@@ -88,6 +90,7 @@ impl ItemEdit {
             title: None,
             folder: None,
             content: None,
+            recipients: None,
             icon: None,
             link: LinkChange::Keep,
             favorite: None,
@@ -110,6 +113,13 @@ impl ItemEdit {
     /// New content. It must come from the same template as the item.
     pub fn content(mut self, content: ItemContent) -> Self {
         self.content = Some(content);
+        self
+    }
+
+    /// Who can decrypt the item from now on. New content in the same edit is
+    /// only ever encrypted to them.
+    pub fn recipients(mut self, recipients: RecipientSet) -> Self {
+        self.recipients = Some(recipients);
         self
     }
 

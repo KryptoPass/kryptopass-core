@@ -1482,3 +1482,48 @@ fn an_imported_login_without_a_current_password_keeps_everything_else() {
         );
     }
 }
+
+#[test]
+fn a_password_changed_while_removing_someone_is_never_encrypted_to_them() {
+    let device = Device::new();
+    let bob = device.home.create("Bob <bob@example.org>");
+    let bob = KeyFingerprint::parse(bob.as_ref()).unwrap();
+    let mut session = device.session();
+    let id = device.create(&mut session, "Correo", &[("password", "uno")]);
+    let mut shared = device.recipients().as_slice().to_vec();
+    shared.push(bob.clone());
+    session
+        .vault_mut()
+        .change_recipients(id, 0, RecipientSet::new(shared).unwrap())
+        .unwrap();
+
+    let saved = session
+        .vault_mut()
+        .update_item(
+            ItemEdit::new(id, 1)
+                .content(device.content("login", &[("password", "dos")]))
+                .recipients(device.recipients()),
+        )
+        .unwrap();
+    assert_eq!(saved.revision, 2, "one save is one version");
+    assert_eq!(saved.state.recipients, device.recipients());
+    let history = session.vault().item_history(id).unwrap();
+    assert_eq!(history.len(), 3);
+    for version in history {
+        let item = session.vault().open_version(id, version.id).unwrap();
+        let readable = version.recipients.as_slice().contains(&bob);
+        assert!(!(readable && text(&item.content, "password") == "dos"));
+    }
+
+    // Someone without a usable key refuses the whole save, content included.
+    let unknown = KeyFingerprint::parse(&"A".repeat(40)).unwrap();
+    let refused = session.vault_mut().update_item(
+        ItemEdit::new(id, 2)
+            .content(device.content("login", &[("password", "tres")]))
+            .recipients(RecipientSet::new(vec![unknown]).unwrap()),
+    );
+    assert!(refused.is_err());
+    let item = session.vault().open_item(id).unwrap();
+    assert_eq!(item.meta.revision, 2);
+    assert_eq!(text(&item.content, "password"), "dos");
+}
