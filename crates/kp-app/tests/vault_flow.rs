@@ -15,12 +15,12 @@ use kryptopass_app::{
     prepare_import, qr_payload, revoke_device, summary_of,
 };
 use kryptopass_core::vault::{
-    FolderContents, FolderEdit, IconChoice, ItemEdit, NewFolder, NewItem, Recipients,
-    TemplateRegistry, VaultError,
+    Change, FolderContents, FolderEdit, IconChoice, IndexedFolder, ItemEdit, NewFolder, NewItem,
+    OpenedFolder, Recipients, SealedRecord, TemplateRegistry, VaultError,
 };
 use kryptopass_core::{
-    DiffTarget, FieldValue, FolderAppearance, ItemContent, KeyFingerprint, RecipientSet, SecretId,
-    SensitiveText, Side,
+    DiffTarget, FieldValue, FolderAppearance, FolderId, ItemContent, KeyFingerprint, RecipientSet,
+    SecretId, SensitiveText, Side,
 };
 use kryptopass_identity::{DeviceId, DeviceIdentity};
 use kryptopass_import::{Entry, EntryContent, ImportLimits, ImportedEntries, LoginEntry};
@@ -1152,6 +1152,120 @@ fn a_store_of_another_version_is_refused_and_left_unchanged() {
         .is_err()
     );
     assert_eq!(std::fs::read(device.path()).unwrap(), before);
+}
+
+fn add_folder(session: &mut VaultSession, name: &str, parent: Option<FolderId>) -> FolderId {
+    session
+        .vault_mut()
+        .create_folder(NewFolder {
+            name: name.to_owned(),
+            parent,
+            appearance: FolderAppearance::default(),
+            default_recipients: None,
+        })
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_folder_whose_newest_version_is_still_sealed_keeps_its_history() {
+    use kryptopass_core::vault::Store as _;
+    let first = Device::new();
+    let second = second_device(&first);
+    drop(second.session());
+    let mut session = first.session();
+    let folder = add_folder(&mut session, "Trabajo", None);
+    let id = first.create(&mut session, "Correo", &[("password", "uno")]);
+    session
+        .vault_mut()
+        .update_item(ItemEdit::new(id, 0).folder(Some(folder)))
+        .unwrap();
+    session
+        .vault_mut()
+        .update_folder(FolderEdit::new(folder).name("Oficina"))
+        .unwrap();
+    exchange(&first, &second);
+
+    // The first version is indexed in one batch, the second one in a later one.
+    let mut store = second.store();
+    let stored = store.object_count().unwrap();
+    let oldest = store
+        .unindexed()
+        .unwrap()
+        .into_iter()
+        .find(|version| matches!(version.record, SealedRecord::Folder(_)))
+        .unwrap();
+    store
+        .commit(Change::IndexFolders(vec![IndexedFolder {
+            id: oldest.id,
+            folder,
+            state: OpenedFolder {
+                name: "Trabajo".to_owned(),
+                parent: None,
+                appearance: FolderAppearance::default(),
+                default_recipients: None,
+            },
+        }]))
+        .unwrap();
+    assert_eq!(store.object_count().unwrap(), stored);
+
+    let mut other = second.session();
+    other.vault_mut().reindex().unwrap();
+    let folders = other.vault().list_folders().unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0].name, "Oficina");
+    assert_eq!(
+        other.vault().item_meta(id).unwrap().state.folder,
+        Some(folder)
+    );
+}
+
+#[test]
+fn folders_that_swap_places_elsewhere_swap_here_whatever_their_ids() {
+    let first = Device::new();
+    let second = second_device(&first);
+    let mut session = first.session();
+    // One pair in each order of ids.
+    let mut pairs = Vec::new();
+    for ascending in [true, false] {
+        let mut ids = [
+            add_folder(&mut session, "Una", None),
+            add_folder(&mut session, "Otra", None),
+        ];
+        ids.sort_by_key(|id| id.0);
+        if !ascending {
+            ids.reverse();
+        }
+        let [outer, inner] = ids;
+        session
+            .vault_mut()
+            .move_folder(inner, Some(outer), None)
+            .unwrap();
+        pairs.push((outer, inner));
+    }
+    let mut other = second.session();
+    exchange(&first, &second);
+    other.vault_mut().reindex().unwrap();
+
+    for (outer, inner) in &pairs {
+        let vault = session.vault_mut();
+        vault.move_folder(*inner, None, None).unwrap();
+        vault.move_folder(*outer, Some(*inner), None).unwrap();
+    }
+    exchange(&first, &second);
+    other.vault_mut().reindex().unwrap();
+    let folders = other.vault().list_folders().unwrap();
+    let parent = |id: FolderId| {
+        folders
+            .iter()
+            .find(|folder| folder.id == id)
+            .unwrap()
+            .parent_id
+    };
+    for (outer, inner) in pairs {
+        assert_eq!(parent(inner), None);
+        assert_eq!(parent(outer), Some(inner));
+    }
 }
 
 #[test]

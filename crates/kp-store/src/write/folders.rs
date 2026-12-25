@@ -291,7 +291,7 @@ pub(super) fn index(
 }
 
 /// Shows a folder as its newest readable version. With none it leaves the
-/// tree, and its items show at the root.
+/// tree, and its items show at the root, until a later one is indexed.
 fn refresh(connection: &Connection, folder: FolderId) -> StoreResult<()> {
     let key = text(folder.0);
     let mut readable = Vec::new();
@@ -314,7 +314,7 @@ fn refresh(connection: &Connection, folder: FolderId) -> StoreResult<()> {
         .max_by_key(|(version, clock)| (*clock, *version))
         .map(|(version, _)| version)
     else {
-        return purge(connection, &key);
+        return hide(connection, &key);
     };
     let shown: bool = connection
         .query_row(
@@ -383,13 +383,26 @@ fn place_folders(connection: &Connection) -> StoreResult<()> {
         parents.insert(id, current.as_deref().map(folder_id).transpose()?);
         wanted.push((id, chosen.as_deref().map(folder_id).transpose()?));
     }
-    for (id, chosen) in wanted {
-        let target = chosen.filter(|parent| {
-            parents.contains_key(parent)
-                && *parent != id
-                && ancestry(&parents, *parent, id) == Ancestry::Outside
-        });
-        if parents.get(&id) == Some(&target) {
+    // A parent refused because of where another folder still was may be free
+    // once that one moved. After the first pass folders only leave the root.
+    let before = parents.clone();
+    loop {
+        let mut moved = false;
+        for (id, chosen) in &wanted {
+            let target = chosen.filter(|parent| {
+                parents.contains_key(parent)
+                    && parent != id
+                    && ancestry(&parents, *parent, *id) == Ancestry::Outside
+            });
+            moved |= parents.insert(*id, target) != Some(target);
+        }
+        if !moved {
+            break;
+        }
+    }
+    for (id, _) in wanted {
+        let target = parents.get(&id).copied().flatten();
+        if before.get(&id) == Some(&target) {
             continue;
         }
         connection
@@ -400,7 +413,6 @@ fn place_folders(connection: &Connection) -> StoreResult<()> {
                 params![target.map(|parent| text(parent.0)), text(id.0)],
             )
             .sql()?;
-        parents.insert(id, target);
     }
     Ok(())
 }
@@ -427,10 +439,18 @@ fn delete_with_mark(
     items::insert_deletion(connection, &deletion)
 }
 
-/// Deletes a folder's versions and its row. Its subfolders move to its
-/// parent and its items to the root, so a deletion received from another
-/// device never leaves anything pointing at it.
+/// Deletes a folder's versions and its row, for good.
 pub(crate) fn purge(connection: &Connection, record: &str) -> StoreResult<()> {
+    hide(connection, record)?;
+    connection
+        .execute("DELETE FROM versions WHERE record_id = ?1", [record])
+        .sql()?;
+    Ok(())
+}
+
+/// Takes a folder out of the tree, keeping its versions. Its subfolders move
+/// to its parent and its items to the root, so nothing points at it.
+fn hide(connection: &Connection, record: &str) -> StoreResult<()> {
     let parent: Option<Option<String>> = connection
         .query_row(
             "SELECT parent_id FROM folders WHERE id = ?1",
@@ -450,9 +470,6 @@ pub(crate) fn purge(connection: &Connection, record: &str) -> StoreResult<()> {
             .execute("DELETE FROM folders WHERE id = ?1", [record])
             .sql()?;
     }
-    connection
-        .execute("DELETE FROM versions WHERE record_id = ?1", [record])
-        .sql()?;
     Ok(())
 }
 
