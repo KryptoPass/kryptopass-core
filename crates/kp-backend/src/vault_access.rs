@@ -16,6 +16,7 @@ use kryptopass_identity::{DeviceId, DeviceIdentity};
 use kryptopass_openpgp::Keyring;
 use kryptopass_store::{OpenIndex, SqliteStore};
 use kryptopass_sync::{Fingerprint, Statements, SyncStore};
+use zeroize::Zeroizing;
 
 use crate::storage::paths;
 
@@ -142,6 +143,16 @@ fn save_index(index: &OpenIndex) {
 pub fn open_index() -> Result<()> {
     index_of(&vault_path()?).open();
     Ok(())
+}
+
+/// The key of the active vault's icon cache; `None` while it is locked.
+pub fn icon_cache_key() -> Option<Zeroizing<[u8; 32]>> {
+    let index = INDEX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|(_, index)| Arc::clone(index))?;
+    index.icon_cache_key()
 }
 
 /// Saves pending changes and wipes the names from memory.

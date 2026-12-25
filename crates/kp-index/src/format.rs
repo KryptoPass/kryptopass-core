@@ -8,6 +8,7 @@ use kryptopass_core::vault::{Summary, VersionId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::memory::Texts;
 use crate::{FolderText, IconText, ItemText};
@@ -25,6 +26,8 @@ pub enum FormatError {
 #[derive(Serialize)]
 struct Written<'a> {
     format: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon_cache: Option<&'a [u8; 32]>,
     items: Vec<WrittenItem<'a>>,
     folders: Vec<WrittenFolder<'a>>,
 }
@@ -60,6 +63,8 @@ struct WrittenFolder<'a> {
 #[serde(deny_unknown_fields)]
 struct Read {
     format: u32,
+    #[serde(default)]
+    icon_cache: Option<Zeroizing<[u8; 32]>>,
     items: Vec<ReadItem>,
     folders: Vec<ReadFolder>,
 }
@@ -98,6 +103,7 @@ struct ReadFolder {
 pub(crate) fn encode(texts: &Texts, versions: &[VersionId]) -> Result<SensitiveBytes, FormatError> {
     let document = Written {
         format: FORMAT,
+        icon_cache: texts.icon_cache.as_deref(),
         items: versions
             .iter()
             .filter_map(|version| {
@@ -171,5 +177,9 @@ pub(crate) fn decode(plaintext: &[u8]) -> Result<Texts, FormatError> {
             (VersionId(folder.version), text)
         })
         .collect();
-    Ok(Texts { items, folders })
+    Ok(Texts {
+        items,
+        folders,
+        icon_cache: document.icon_cache,
+    })
 }

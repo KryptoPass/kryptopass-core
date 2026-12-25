@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kp-core", "crates/kp-search", "crates/kp-openpgp", "crates/kp-import", "crates/kp-memsec", "crates/kp-protocol", "crates/kp-transport", "crates/kp-identity", "crates/kp-pairing", "crates/kp-devices", "crates/kp-peers", "crates/kp-lan", "crates/kp-net", "crates/kp-sync", "crates/kp-template", "crates/kp-generator", "crates/kp-index", "crates/kp-store", "crates/kp-app", "crates/kp-pinentry", "crates/kp-approval", "crates/kp-process", "crates/kp-backend", "crates/kp-keystate", "crates/kp-krunner-settings", "crates/kp-ffi", "crates/kp-bus", "crates/kp-sites", "crates/kp-notify", "crates/kp-kwin", "crates/kp-browsers", "crates/kp-i18n"]
+members = ["crates/kp-core", "crates/kp-search", "crates/kp-openpgp", "crates/kp-import", "crates/kp-memsec", "crates/kp-protocol", "crates/kp-transport", "crates/kp-identity", "crates/kp-pairing", "crates/kp-devices", "crates/kp-peers", "crates/kp-lan", "crates/kp-net", "crates/kp-sync", "crates/kp-template", "crates/kp-generator", "crates/kp-index", "crates/kp-store", "crates/kp-app", "crates/kp-pinentry", "crates/kp-approval", "crates/kp-process", "crates/kp-backend", "crates/kp-keystate", "crates/kp-krunner-settings", "crates/kp-ffi", "crates/kp-bus", "crates/kp-sites", "crates/kp-notify", "crates/kp-kwin", "crates/kp-browsers", "crates/kp-i18n", "crates/kp-icon-cache"]
 
 [workspace.package]
 version = "0.1.0"
