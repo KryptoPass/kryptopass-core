@@ -58,7 +58,10 @@ pub enum Action {
     Search(String),
     Configure,
     ShowDevices,
+    /// Lock at once; an unsaved draft is lost.
     Lock,
+    /// Lock, letting the user keep an unsaved draft first.
+    RequestLock,
     /// Show the unlock screen; the user starts it.
     RequestUnlock,
     /// Ask for the passphrase now: the user has just made the gesture. The
@@ -87,6 +90,7 @@ impl Action {
             Action::Configure => "configure",
             Action::ShowDevices => "showDevices",
             Action::Lock => "lock",
+            Action::RequestLock => "requestLock",
             Action::RequestUnlock => "requestUnlock",
             Action::Unlock => "unlock",
             Action::ActivationToken(_) => "activationToken",
@@ -492,9 +496,15 @@ impl Session {
         self.locked
     }
 
-    /// Level 0.
+    /// Level 0. Locks at once; an unsaved draft is lost.
     fn lock(&self) {
         self.shared.dispatch(Action::Lock);
+    }
+
+    /// Level 0. Like `Lock`, but the owner first asks about an unsaved draft,
+    /// so the vault may stay open. The answer arrives as a `Locked` change.
+    fn request_lock(&self) {
+        self.shared.dispatch(Action::RequestLock);
     }
 
     /// Level 0. Only shows the owner's unlock screen; the passphrase never
