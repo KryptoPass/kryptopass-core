@@ -178,7 +178,7 @@ impl<'a> Converter<'a> {
                 .unwrap_or(template.id.as_str())
                 .to_owned()
         });
-        let content = self.finish(fill)?;
+        let mut content = self.finish(fill)?;
         let previous_contents = if let Some(field) = template
             .field("password")
             .filter(|_| content.template() == &template.id)
@@ -191,12 +191,13 @@ impl<'a> Converter<'a> {
                     previous
                 })
                 .collect()
-        } else if history.is_empty() {
-            Vec::new()
         } else {
-            // A fallback template cannot represent the reconstructed history.
-            self.adaptations.rejected += 1;
-            return None;
+            // A custom item has no password whose versions these could be.
+            if !history.is_empty() && !self.keep_history_as_custom(&mut content, history) {
+                self.adaptations.rejected += 1;
+                return None;
+            }
+            Vec::new()
         };
         Some(ImportItem {
             previous_contents,
@@ -394,6 +395,30 @@ impl<'a> Converter<'a> {
             moved += 1;
         }
         moved
+    }
+
+    /// Adds earlier passwords to a custom item, numbered from the oldest.
+    /// Returns whether the item still fits its template.
+    fn keep_history_as_custom(
+        &self,
+        content: &mut ItemContent,
+        history: Vec<SensitiveText>,
+    ) -> bool {
+        let Some((template, section)) = self
+            .template("custom")
+            .and_then(|template| Some((template, custom_section(template)?)))
+        else {
+            return false;
+        };
+        let label = self.label("login", "password");
+        for (index, password) in history.into_iter().enumerate() {
+            let key = SensitiveText::from(format!("{label} ({})", index + 1));
+            let mut added = CustomValue::new(section.clone(), key, password);
+            added.concealed = true;
+            content.add_custom(added);
+        }
+        content.normalize(template);
+        content.validate(template).is_ok()
     }
 
     /// The same values as a custom item, every one an added field.

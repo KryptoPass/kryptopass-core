@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use kryptopass_app::{
     KeyringTrust, VaultSession, candidates, catalog_records, certify_device, credentials,
-    qr_payload, revoke_device, summary_of,
+    prepare_import, qr_payload, revoke_device, summary_of,
 };
 use kryptopass_core::vault::{
     FolderContents, FolderEdit, IconChoice, ItemEdit, NewFolder, NewItem, Recipients,
@@ -23,6 +23,7 @@ use kryptopass_core::{
     SensitiveText, Side,
 };
 use kryptopass_identity::{DeviceId, DeviceIdentity};
+use kryptopass_import::{Entry, EntryContent, ImportLimits, ImportedEntries, LoginEntry};
 use kryptopass_openpgp::Fingerprint;
 use kryptopass_store::{OpenIndex, SqliteStore};
 use kryptopass_sync::{Authority, Batch, SyncStore};
@@ -1151,4 +1152,56 @@ fn a_store_of_another_version_is_refused_and_left_unchanged() {
         .is_err()
     );
     assert_eq!(std::fs::read(device.path()).unwrap(), before);
+}
+
+#[test]
+fn an_imported_login_without_a_current_password_keeps_everything_else() {
+    let device = Device::new();
+    let secret = |value: &str| SensitiveText::from(value.to_owned());
+    let entry = Entry {
+        title: secret("Correo"),
+        folder: None,
+        content: EntryContent::Login(LoginEntry {
+            username: secret("ada"),
+            notes: secret("solo con passkey"),
+            password_history: vec![secret("vieja"), secret("menos vieja")],
+            ..LoginEntry::default()
+        }),
+        favorite: false,
+        trashed: false,
+        created_at: None,
+        modified_at: None,
+        additional_fields: Vec::new(),
+    };
+    let entries = ImportedEntries::new(
+        Vec::new(),
+        vec![entry],
+        Vec::new(),
+        1,
+        1,
+        &ImportLimits::default(),
+    )
+    .unwrap();
+    let prepared = prepare_import(entries, &device.templates, "es").unwrap();
+    assert_eq!(prepared.adaptations.rejected, 0);
+    let [item] = prepared.batch.items.as_slice() else {
+        panic!("the login was left out");
+    };
+    let values: Vec<_> = item
+        .content
+        .custom()
+        .iter()
+        .map(|field| (field.value.as_str().to_owned(), field.concealed))
+        .collect();
+    for expected in [
+        ("ada", false),
+        ("solo con passkey", false),
+        ("vieja", true),
+        ("menos vieja", true),
+    ] {
+        assert!(
+            values.contains(&(expected.0.to_owned(), expected.1)),
+            "missing {expected:?}"
+        );
+    }
 }
