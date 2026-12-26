@@ -16,8 +16,8 @@ pub use entry::{
 };
 pub use error::{ImportError, RegistryError};
 pub use importer::{
-    Detection, EncryptionSupport, FeatureSupport, ImportFormat, Importer, ImporterFeatures,
-    ImporterInfo,
+    Detection, EncryptionSupport, ExportGuide, FeatureSupport, ImportFormat, Importer,
+    ImporterFeatures, ImporterInfo,
 };
 pub use importers::available_importers;
 pub use limits::{ImportLimits, MAX_EXPORT_BYTES, MAX_RECORDS};

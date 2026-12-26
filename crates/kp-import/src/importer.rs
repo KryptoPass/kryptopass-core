@@ -1,3 +1,5 @@
+use kryptopass_i18n::Message;
+
 use crate::{EntryType, ImportError, ImportLimits, ImportedEntries};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +45,23 @@ pub struct ImporterInfo {
     pub features: ImporterFeatures,
 }
 
+/// How to export from another manager. The host writes the sentences, so every
+/// importer reads the same; each part here must come from `official_url`.
+#[derive(Debug, Clone)]
+pub struct ExportGuide {
+    /// Its menus from the first to the last, one name each: Settings, Export. The
+    /// host draws what goes between them.
+    pub menu_path: Vec<Message>,
+    /// The format to choose there, among those the importer reads.
+    pub format: Message,
+    /// The one thing that would stop someone, such as an app that cannot export.
+    pub note: Option<Message>,
+    /// Section of the handbook with every step, illustrated.
+    pub handbook_section: &'static str,
+    /// The manager's own instructions.
+    pub official_url: &'static str,
+}
+
 /// Detection must not decrypt data, request credentials, or perform I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Detection {
@@ -65,6 +84,9 @@ pub trait Importer: Send + Sync {
     fn website(&self) -> Option<&'static str> {
         None
     }
+    /// How to get the file out of the other manager. The rules are in Desktop's
+    /// `docs/guia-importadores.md`.
+    fn export_guide(&self) -> ExportGuide;
     fn detect(&self, input: &[u8], limits: &ImportLimits) -> Detection;
     fn import(&self, input: &[u8], limits: &ImportLimits) -> Result<ImportedEntries, ImportError>;
 }

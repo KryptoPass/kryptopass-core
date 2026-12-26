@@ -17,6 +17,9 @@ Android (`../kryptopass-android`) es un igual de Desktop, no su cliente. El
 formato común está en `../kryptopass-desktop/docs/sin-revisar/sync/contrato.md`:
 cualquier cambio de formato se registra ahí antes de implementarlo en un lado.
 
+Antes de añadir o cambiar un importador en `kp-import`, lee
+`../kryptopass-desktop/docs/guia-importadores.md`.
+
 ## Cómo trabajar
 
 - Antes de editar, declara objetivo, archivos, plan y verificación. No amplíes el

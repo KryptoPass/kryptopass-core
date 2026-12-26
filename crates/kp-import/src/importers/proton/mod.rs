@@ -6,9 +6,10 @@ mod wire;
 
 use crate::{
     Detection, EncryptionSupport, Entry, EntryFolder, EntryLocation, EntryType, EntryWarningKind,
-    FeatureSupport, FolderId, ImportError, ImportFormat, ImportLimits, ImportedEntries, Importer,
-    ImporterFeatures, ImporterInfo,
+    ExportGuide, FeatureSupport, FolderId, ImportError, ImportFormat, ImportLimits,
+    ImportedEntries, Importer, ImporterFeatures, ImporterInfo,
 };
+use kryptopass_i18n::ki18n;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
@@ -87,6 +88,16 @@ impl Importer for ProtonPassImporter {
 
     fn website(&self) -> Option<&'static str> {
         Some("pass.proton.me")
+    }
+
+    fn export_guide(&self) -> ExportGuide {
+        ExportGuide {
+            menu_path: vec![ki18n!("Settings"), ki18n!("Export")],
+            format: ki18n!("PGP or ZIP"),
+            note: Some(ki18n!("The mobile app cannot export.")),
+            handbook_section: "import-proton",
+            official_url: "https://proton.me/support/pass-export",
+        }
     }
 
     fn detect(&self, input: &[u8], limits: &ImportLimits) -> Detection {

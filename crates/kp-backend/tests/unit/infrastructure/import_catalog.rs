@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use kryptopass_import::{
-    Detection, EncryptionSupport, EntryType, FeatureSupport, ImportError, ImportFormat,
-    ImportLimits, ImportedEntries, Importer, ImporterFeatures, ImporterInfo, ImporterRegistry,
+    Detection, EncryptionSupport, EntryType, ExportGuide, FeatureSupport, ImportError,
+    ImportFormat, ImportLimits, ImportedEntries, Importer, ImporterFeatures, ImporterInfo,
+    ImporterRegistry,
 };
 use serde_json::{Value, json};
 
@@ -69,6 +70,16 @@ impl Importer for SyntheticImporter {
         self.decryption_available
     }
 
+    fn export_guide(&self) -> ExportGuide {
+        ExportGuide {
+            menu_path: vec![kryptopass_i18n::Message::new("Synthetic menu")],
+            format: kryptopass_i18n::Message::new("synthetic"),
+            note: None,
+            handbook_section: "import-synthetic",
+            official_url: "https://example.org/export",
+        }
+    }
+
     fn detect(&self, _input: &[u8], _limits: &ImportLimits) -> Detection {
         panic!("catalog projection must not detect input")
     }
@@ -117,6 +128,13 @@ fn catalog_projects_synthetic_importer_metadata() -> Result<()> {
         json!({
             "id": "org.kryptopass.importer.synthetic",
             "name": "Synthetic Importer",
+            "exportGuide": {
+                "menuPath": ["Synthetic menu"],
+                "format": "synthetic",
+                "note": "",
+                "handbookSection": "import-synthetic",
+                "officialUrl": "https://example.org/export",
+            },
             "formats": ["csv", "tsv"],
             "fileFilters": [
                 "Synthetic Importer (*.csv *.tsv)",
@@ -242,6 +260,13 @@ fn catalog_keeps_each_registered_importers_metadata_separate() -> Result<()> {
         &json!({
             "id": "org.kryptopass.importer.synthetic.secondary",
             "name": "Secondary Importer",
+            "exportGuide": {
+                "menuPath": ["Synthetic menu"],
+                "format": "synthetic",
+                "note": "",
+                "handbookSection": "import-synthetic",
+                "officialUrl": "https://example.org/export",
+            },
             "formats": ["ini"],
             "fileFilters": ["Secondary Importer (*.ini)", text("All files (*)")],
             "entryTypes": [text("Notes"), text("TOTP authenticators")],

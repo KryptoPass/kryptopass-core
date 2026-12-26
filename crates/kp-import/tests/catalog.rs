@@ -1,7 +1,7 @@
 use kryptopass_import::{
-    DetectedImporter, Detection, EncryptionSupport, EntryType, FeatureSupport, ImportError,
-    ImportFormat, ImportLimits, ImportedEntries, Importer, ImporterFeatures, ImporterInfo,
-    ImporterRegistry, RegisteredImporter, RegistryError, available_importers,
+    DetectedImporter, Detection, EncryptionSupport, EntryType, ExportGuide, FeatureSupport,
+    ImportError, ImportFormat, ImportLimits, ImportedEntries, Importer, ImporterFeatures,
+    ImporterInfo, ImporterRegistry, RegisteredImporter, RegistryError, available_importers,
     importers::proton::{OpenPgpDecryptor, PROTON_PASS_INFO, ProtonPassImporter},
 };
 use std::{collections::BTreeSet, io::Write};
@@ -65,6 +65,16 @@ impl Importer for StaticImporter {
 
     fn decryption_available(&self) -> bool {
         self.decryption_available
+    }
+
+    fn export_guide(&self) -> ExportGuide {
+        ExportGuide {
+            menu_path: vec![kryptopass_i18n::Message::new("Synthetic menu")],
+            format: kryptopass_i18n::Message::new("synthetic"),
+            note: None,
+            handbook_section: "import-synthetic",
+            official_url: "https://example.org/export",
+        }
     }
 
     fn detect(&self, _input: &[u8], _limits: &ImportLimits) -> Detection {

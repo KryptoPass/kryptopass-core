@@ -12,12 +12,25 @@ struct ImporterDescription {
     name: &'static str,
     #[serde(skip_serializing_if = "String::is_empty")]
     icon_source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    export_guide: Option<ExportGuideDescription>,
     formats: Vec<&'static str>,
     file_filters: Vec<String>,
     entry_types: Vec<String>,
     capabilities: Vec<Capability>,
     decryption_available: bool,
     requires_decryptor: bool,
+}
+
+/// `ExportGuide` in the language of the interface.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportGuideDescription {
+    menu_path: Vec<String>,
+    format: String,
+    note: String,
+    handbook_section: &'static str,
+    official_url: &'static str,
 }
 
 #[derive(Serialize)]
@@ -97,6 +110,16 @@ fn json_for_registry(registry: &ImporterRegistry) -> Result<String> {
                 id: info.id,
                 name: info.name,
                 icon_source,
+                export_guide: registry
+                    .get(info.id)
+                    .map(|importer| importer.export_guide())
+                    .map(|guide| ExportGuideDescription {
+                        menu_path: guide.menu_path.iter().map(ToString::to_string).collect(),
+                        format: guide.format.to_string(),
+                        note: guide.note.map(|note| note.to_string()).unwrap_or_default(),
+                        handbook_section: guide.handbook_section,
+                        official_url: guide.official_url,
+                    }),
                 formats: info.formats.iter().map(|format| format.extension).collect(),
                 file_filters: vec![
                     format!("{} ({patterns})", info.name),
