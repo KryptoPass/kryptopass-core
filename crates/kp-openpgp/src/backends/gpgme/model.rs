@@ -90,6 +90,7 @@ pub struct SubkeyInfo {
     /// Missing only for malformed keys GnuPG still lists.
     pub fingerprint: Option<Fingerprint>,
     pub algorithm: String,
+    pub created_at: Option<SystemTime>,
     pub expires_at: Option<SystemTime>,
     pub can_encrypt: bool,
     pub can_sign: bool,
@@ -110,6 +111,7 @@ impl SubkeyInfo {
             algorithm: subkey
                 .algorithm_name()
                 .unwrap_or_else(|_| format!("{:?}", subkey.algorithm())),
+            created_at: subkey.creation_time(),
             expires_at: subkey.expiration_time(),
             can_encrypt: subkey.can_encrypt(),
             can_sign: subkey.can_sign(),
