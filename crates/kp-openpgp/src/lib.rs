@@ -27,7 +27,9 @@ mod types;
 
 // The gpgme modules are reached from the crate root (`crate::keyring`,
 // `crate::crypto`, ...).
-use backends::gpgme::{backend, crypto, files, gpg_cli, keyring, model, operation, revocation};
+use backends::gpgme::{
+    backend, crypto, files, gpg_cli, keyring, model, operation, recipients, revocation,
+};
 #[cfg(feature = "vault")]
 mod vault;
 
@@ -38,6 +40,7 @@ pub use error::{Backend, CommandError, Error, FileError, InvalidInput, Result, S
 pub use keyring::Keyring;
 pub use model::{CertificationInfo, KeyInfo, SubkeyInfo, UserIdInfo, Validity};
 pub use operation::{Operation, Scope};
+pub use recipients::Recipients;
 pub use types::{
     CertificationKind, DeleteScope, Expiry, ExpiryTarget, Fetched, Fingerprint, ImportReport,
     Keyserver, Published, SubkeyUsage, UserId,

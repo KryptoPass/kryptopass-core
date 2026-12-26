@@ -6,10 +6,12 @@
 
 mod export;
 mod filesystem;
+mod inspect;
 mod recipients;
 mod restore;
 
 pub use export::export_backup;
+pub use inspect::{BackupInspection, inspect_backup};
 pub use recipients::parse_selected_recipients;
 pub use restore::{RestoreFailure, restore_backup};
 

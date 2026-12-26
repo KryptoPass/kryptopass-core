@@ -2,7 +2,7 @@
 //! deadline and bounded output.
 
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
@@ -20,6 +20,9 @@ use crate::{
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+/// Reading a header needs neither the user nor the network.
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_STATUS_BYTES: u64 = 256 * 1024;
 
 /// The `gpg` binary behind GPGME, pointed at the same home.
 pub(crate) struct Gpg {
@@ -75,6 +78,47 @@ impl Gpg {
         let result = exit_ok(status);
         debug!(success, "Keyring: gpg batch command finished");
         result
+    }
+
+    /// Status lines for the start of an encrypted message, without decrypting.
+    /// gpg fails when the message is cut short, so its exit code says nothing.
+    #[instrument(level = "debug", skip_all, fields(bytes = header.len()))]
+    pub fn list_message(&self, header: &[u8]) -> Result<String, CommandError> {
+        let mut child = self
+            .command()
+            .args(["--batch", "--status-fd", "1", "--list-only", "--decrypt"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(CommandError::Spawn)?;
+        let mut input = child
+            .stdin
+            .take()
+            .ok_or(CommandError::Protocol("no stdin pipe"))?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or(CommandError::Protocol("no stdout pipe"))?;
+        let header = header.to_vec();
+        // gpg may stop reading early; what it already said still counts.
+        let feed = thread::spawn(move || drop(input.write_all(&header)));
+        let collect = thread::spawn(move || {
+            let mut status = Vec::new();
+            output
+                .take(MAX_STATUS_BYTES)
+                .read_to_end(&mut status)
+                .map(|_| status)
+        });
+        let exit = wait_with_timeout(&mut child, LIST_TIMEOUT);
+        let fed = feed.join();
+        let status = collect.join();
+        exit?;
+        fed.map_err(|_| CommandError::Protocol("stdin writer panicked"))?;
+        let status = status
+            .map_err(|_| CommandError::Protocol("stdout reader panicked"))?
+            .map_err(CommandError::Io)?;
+        Ok(String::from_utf8_lossy(&status).into_owned())
     }
 
     /// Asks gpg for a revocation certificate, answering its fixed dialogue
