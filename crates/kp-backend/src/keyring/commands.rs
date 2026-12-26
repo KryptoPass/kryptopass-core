@@ -39,6 +39,50 @@ pub fn probe_agent() -> Result<(), String> {
         .map_err(|error| super::errors::describe(&error))
 }
 
+/// What protects the private part of a key on this computer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrivateKeyProtection {
+    Passphrase,
+    /// Some part of the key can be used without a passphrase.
+    Nothing,
+    /// GnuPG did not say, or a card holds part of the key.
+    Unknown,
+}
+
+impl PrivateKeyProtection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passphrase => "passphrase",
+            Self::Nothing => "nothing",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Asks gpg-agent, without using the key nor prompting for its passphrase.
+pub fn private_key_protection(fingerprint: &str) -> PrivateKeyProtection {
+    let read = || -> anyhow::Result<PrivateKeyProtection> {
+        let fingerprint = kryptopass_openpgp::Fingerprint::parse(fingerprint)?;
+        let mut context = gpgme::Context::from_protocol(gpgme::Protocol::OpenPgp)?;
+        let key = context.get_secret_key(fingerprint.as_str())?;
+        // The agent answers about a card as about a key without a passphrase.
+        if key.subkeys().any(|part| part.is_card_key()) {
+            return Ok(PrivateKeyProtection::Unknown);
+        }
+        let keygrips = Keyring::system().keygrips(&fingerprint)?;
+        let cache = kryptopass_keystate::KeyCache::open(None)?;
+        Ok(if cache.need_passphrase(&keygrips)? {
+            PrivateKeyProtection::Passphrase
+        } else {
+            PrivateKeyProtection::Nothing
+        })
+    };
+    read().unwrap_or_else(|error| {
+        tracing::warn!(%error, "whether a key has a passphrase could not be checked");
+        PrivateKeyProtection::Unknown
+    })
+}
+
 /// Observed secret availability, without reading or exporting secret material.
 pub fn availability() -> Result<String, String> {
     let read = || -> anyhow::Result<String> {

@@ -71,7 +71,7 @@ fn run(keyring: &Keyring, request: Request) -> kryptopass_openpgp::Result<Operat
             let published = keyring.backup_secret_to(&fingerprint, &path)?;
             selected(
                 i18n!(
-                    "Private copy saved with 0600 permissions in %1.%2",
+                    "Private key saved in %1. %2",
                     published.path.display().to_string(),
                     durability_warning(&published)
                 ),
