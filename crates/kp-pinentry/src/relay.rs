@@ -12,6 +12,7 @@ use crate::fallback::{Event, Fallback};
 use crate::log;
 use crate::prompt::{Prompt, describe};
 use crate::remote::{self, Remote};
+use crate::strength;
 
 /// Waits up to `timeout` for the answer to remote request `number`.
 pub(crate) fn wait_remote(
@@ -57,6 +58,15 @@ pub(crate) fn relay(
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
         match event {
             Event::Line(generation, reply) if generation == fallback.generation() => {
+                // The bar this program added is filled here: the passphrase goes
+                // nowhere else while it is being typed.
+                if let Some(typed) = quality_inquiry(&reply)
+                    && !prompt.bar_from_agent
+                {
+                    let value = strength::bar_value(typed);
+                    fallback.write(format!("D {value}\nEND\n").as_bytes())?;
+                    continue;
+                }
                 send(agent_out, &reply)?;
                 log::write(format_args!("pinentry> {}", describe(&reply, public_data)));
                 match classify(&reply) {
@@ -101,6 +111,14 @@ pub(crate) fn relay(
             _ => {}
         }
     }
+}
+
+/// The passphrase typed so far, escaped, in `INQUIRE QUALITY <text>`.
+fn quality_inquiry(reply: &Line) -> Option<&[u8]> {
+    (reply.keyword() == "INQUIRE")
+        .then(|| reply.argument().strip_prefix(b"QUALITY"))
+        .flatten()
+        .map(|typed| typed.strip_prefix(b" ").unwrap_or(typed))
 }
 
 /// gpg-agent answers an `INQUIRE` with `D` lines and `END`, or with `CAN`.

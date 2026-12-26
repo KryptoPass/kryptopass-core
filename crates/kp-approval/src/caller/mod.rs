@@ -55,6 +55,9 @@ pub enum CallerAction {
     GpgExportSecretKey,
     GpgDeleteSecretKey,
     GpgChangePassphrase,
+    /// A new key; the target is its user ID, empty when gpg asks for it.
+    GpgGenerateKey,
+    GpgAddSubkey,
     SshAuth,
     /// Git pushing over SSH (`git-receive-pack`).
     GitPush,
@@ -104,6 +107,11 @@ impl CallerContext {
         self.message().source()
     }
 
+    /// Whether GnuPG itself is the requester: no program that started it is known.
+    pub fn asked_by_gnupg(&self) -> bool {
+        self.actor == recognize::GNUPG
+    }
+
     /// The sentence as a message: `%1` is the actor and `%2` the target; a
     /// remote request has only `%1` (host). Arguments are never interpreted,
     /// so a `%` in a directory name stays literal.
@@ -130,6 +138,10 @@ impl CallerContext {
             }
             (CallerAction::GpgChangePassphrase, _) => {
                 ki18nc!("@info", "%1 wants to change your key's passphrase")
+            }
+            (CallerAction::GpgGenerateKey, _) => ki18nc!("@info", "%1 wants to create a key"),
+            (CallerAction::GpgAddSubkey, _) => {
+                ki18nc!("@info", "%1 wants to add a subkey to your key")
             }
             (CallerAction::GitPush, true) => ki18nc!("@info", "%1 wants to push changes to %2"),
             (CallerAction::GitPush, false) => ki18nc!("@info", "%1 wants to push changes over SSH"),
@@ -166,8 +178,10 @@ impl CallerAction {
             | CallerAction::GitTagSign
             | CallerAction::GpgSign
             | CallerAction::GpgEncrypt
+            | CallerAction::GpgGenerateKey
             | CallerAction::GitFetch => RiskLevel::Normal,
             CallerAction::GpgDecrypt
+            | CallerAction::GpgAddSubkey
             | CallerAction::SshAuth
             | CallerAction::GitPush
             | CallerAction::RemoteRequest => RiskLevel::Elevated,
@@ -329,13 +343,13 @@ fn inspect_owner_in<S: ProcSource, C: AppCatalog>(
     );
     let recognize::Recognized {
         action,
-        target: ssh_target,
+        target: named_target,
     } = recognize::detect(&collapsed, |pid| source.read_cmdline(pid).ok());
     let risk = action.risk();
 
-    // A host (and repository) read from ssh says more than the directory.
-    let target = if ssh_target.is_some() {
-        ssh_target
+    // A host or a user ID read from the arguments says more than the directory.
+    let target = if named_target.is_some() {
+        named_target
     } else {
         source
             .read_cwd(leaf.pid)

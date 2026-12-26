@@ -3,6 +3,9 @@
 use crate::caller::CallerAction;
 
 use super::{Recognized, Recognizer};
+use crate::caller::sanitize_target;
+
+pub(in crate::caller) const PRODUCT_NAME: &str = "GnuPG";
 
 /// `gpg` and `gpg2`.
 pub(in crate::caller) struct Gpg;
@@ -13,15 +16,27 @@ impl Recognizer for Gpg {
     }
 
     fn product_name(&self) -> &'static str {
-        "GnuPG"
+        PRODUCT_NAME
     }
 
     fn action(&self, arguments: &[&[u8]]) -> Recognized {
+        let action = parse_gpg_action(arguments);
         Recognized {
-            action: parse_gpg_action(arguments),
-            target: None,
+            action,
+            target: (action == CallerAction::GpgGenerateKey).then(|| new_user_id(arguments)),
         }
     }
+}
+
+/// The user ID of a new key, as gpgme passes it: the first argument after
+/// `--`. Empty when it is not there, so the directory is not shown instead.
+fn new_user_id(arguments: &[&[u8]]) -> String {
+    arguments
+        .iter()
+        .skip_while(|argument| **argument != b"--")
+        .nth(1)
+        .map(|user_id| sanitize_target(&String::from_utf8_lossy(user_id)))
+        .unwrap_or_default()
 }
 
 const GPG_LONG_VALUE_FLAGS: &[&str] = &[
@@ -102,6 +117,22 @@ pub(in crate::caller) fn parse_gpg_action(parts: &[&[u8]]) -> CallerAction {
     }
     if has_long("passwd") {
         return CallerAction::GpgChangePassphrase;
+    }
+    if [
+        "quick-gen-key",
+        "quick-generate-key",
+        "gen-key",
+        "generate-key",
+        "full-gen-key",
+        "full-generate-key",
+    ]
+    .into_iter()
+    .any(has_long)
+    {
+        return CallerAction::GpgGenerateKey;
+    }
+    if has_long("quick-addkey") || has_long("quick-add-key") {
+        return CallerAction::GpgAddSubkey;
     }
     if has_long("decrypt") || has_short('d') {
         return CallerAction::GpgDecrypt;

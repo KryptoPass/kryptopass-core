@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 use kryptopass_i18n::{Message, ki18nc};
 
 use crate::fallback::{Event, Fallback};
+use crate::guidance::{self, NewPassphrase};
 use crate::prompt::Prompt;
 use crate::purpose::{FALLBACK_TITLE, Purpose};
 
@@ -20,7 +21,12 @@ const PHONE_ICON: &str = "📱";
 /// Field label while a key's passphrase is asked for (gpg-agent's own reads
 /// "Passphrase:" in some languages without the article).
 const PASSPHRASE_LABEL: Message = ki18nc!("@label:textbox", "Passphrase:");
-/// Accept button for a new passphrase, and the one put back after a prompt.
+/// Under the second field when both texts differ.
+const REPEAT_ERROR: Message = ki18nc!("@info", "The passphrases do not match");
+/// Label and tooltip of the bar under a new passphrase.
+const STRENGTH: Message = ki18nc!("@label passphrase strength bar", "Strength:");
+const STRENGTH_TIP: Message = ki18nc!("@info:tooltip", "Grows with each different word you add.");
+/// Accept button put back after a prompt.
 const OK_BUTTON: Message = ki18nc!("@action:button", "OK");
 /// Labels of the key IDs, grouped in fours.
 const KEY_ID_LABEL: Message = ki18nc!("@label", "Key ID");
@@ -30,6 +36,9 @@ const PRIMARY_KEY_LABEL: Message = ki18nc!("@label", "Primary key");
 const MAX_SETDESC_COMMAND: usize = 980;
 /// Room left for the description inside that command.
 pub(crate) const MAX_SETDESC_TEXT: usize = MAX_SETDESC_COMMAND - "SETDESC ".len() - 1;
+
+/// A line break that ends the text leaves an empty line under it.
+const BLANK_LINE: &str = "%0A";
 
 /// Which dialog changes were applied, so they can be put back after the prompt.
 pub(crate) struct DialogPlan {
@@ -46,10 +55,11 @@ impl DialogPlan {
         fallback: &mut Fallback,
         events: &Receiver<Event>,
         prompt: &Prompt,
-        purpose: Purpose,
-        caller_summary: Option<&str>,
+        requester: &Requester,
         hinted: bool,
     ) -> io::Result<Self> {
+        let purpose = requester.purpose;
+        let caller_summary = requester.summary.as_deref();
         // The title names the action; gpg-agent's own title is put back after.
         let title = match purpose.title() {
             Some(title) => kryptopass_approval::escape(&title.to_string()),
@@ -68,10 +78,23 @@ impl DialogPlan {
         let summarized =
             summarized_description(&prompt.description, caller_summary, hint.as_deref());
         let is_key_passphrase = summarized.is_some();
-        let description = summarized.or_else(|| {
-            augmented_description(&prompt.description, caller_summary, hint.as_deref())
-        });
-        if let Some(description) = description {
+        // For a new passphrase, KryptoPass explains it instead of gpg-agent.
+        let is_guided = requester.new_passphrase.is_some();
+        let description = requester
+            .new_passphrase
+            .as_ref()
+            .map(guided_description)
+            .or(summarized)
+            .or_else(|| {
+                augmented_description(&prompt.description, caller_summary, hint.as_deref())
+            });
+        if let Some(mut description) = description {
+            // Pinentry leaves no room between the text and the first field.
+            if prompt.last_command == "GETPIN"
+                && description.len() + BLANK_LINE.len() <= MAX_SETDESC_TEXT
+            {
+                description.push_str(BLANK_LINE);
+            }
             set_description(fallback, events, &description)?;
             description_modified = true;
         }
@@ -79,17 +102,18 @@ impl DialogPlan {
         // The verb of the action on the accept button, unless gpg-agent named it.
         let ok_modified = asks_passphrase && !prompt.ok_from_agent;
         if ok_modified {
-            let label = if prompt.repeat {
+            let label = if let Some(guided) = &requester.new_passphrase {
+                guided.accept_button.clone()
+            } else if prompt.repeat {
                 OK_BUTTON
             } else {
                 purpose.accept_button()
             };
             set_ok(fallback, events, &label.to_string())?;
         }
-        // A key's passphrase, never a card PIN or a new passphrase.
+        // A key's passphrase, never a card PIN.
         let label_modified = asks_passphrase
-            && is_key_passphrase
-            && !prompt.repeat
+            && (is_guided || (is_key_passphrase && !prompt.repeat))
             && !prompt
                 .field_label
                 .as_deref()
@@ -97,6 +121,16 @@ impl DialogPlan {
         if label_modified {
             let label = kryptopass_approval::escape(&PASSPHRASE_LABEL.to_string());
             set_field_label(fallback, events, &label)?;
+        }
+        // Pinentry only uses these while a passphrase is typed twice.
+        if is_guided {
+            for (setting, text) in [
+                ("SETREPEATERROR", REPEAT_ERROR),
+                ("SETQUALITYBAR", STRENGTH),
+                ("SETQUALITYBAR_TT", STRENGTH_TIP),
+            ] {
+                set_text(fallback, events, setting, &text.to_string())?;
+            }
         }
         Ok(Self {
             title_modified,
@@ -134,9 +168,18 @@ impl DialogPlan {
     }
 }
 
+/// Who asks, what for, and what to tell the person about it.
+pub(crate) struct Requester {
+    pub(crate) purpose: Purpose,
+    /// The first line of the dialog.
+    summary: Option<String>,
+    /// Replaces gpg-agent's text while a new passphrase is chosen.
+    new_passphrase: Option<NewPassphrase>,
+}
+
 /// Who asks and what for: for a verified KryptoPass unlock, the request
 /// itself; otherwise the inspected calling process.
-pub(crate) fn requester(prompt: &Prompt, trusted: bool) -> (Purpose, Option<String>) {
+pub(crate) fn requester(prompt: &Prompt, trusted: bool) -> Requester {
     // The backend inspects the owner for the phone request; the pinentry is a
     // separate process, so it inspects it again to describe the local dialog.
     let context = if trusted {
@@ -152,14 +195,22 @@ pub(crate) fn requester(prompt: &Prompt, trusted: bool) -> (Purpose, Option<Stri
         (Some(context), false) => Purpose::Caller(context.action),
         (None, false) => Purpose::Unknown,
     };
-    let caller_summary = if trusted {
+    let summary = if trusted {
         prompt.trusted_label.clone()
     } else {
         context
             .as_ref()
-            .map(|context| context.message().to_string())
+            .map(|context| guidance::existing_passphrase(context).to_string())
     };
-    (purpose, caller_summary)
+    let new_passphrase = context
+        .as_ref()
+        .filter(|_| prompt.repeat && prompt.last_command == "GETPIN")
+        .and_then(guidance::new_passphrase);
+    Requester {
+        purpose,
+        summary,
+        new_passphrase,
+    }
 }
 
 /// Builds the local dialog description with the caller summary and, when the
@@ -320,6 +371,33 @@ fn set_field_label(
 fn set_ok(fallback: &mut Fallback, events: &Receiver<Event>, label: &str) -> io::Result<()> {
     let label = kryptopass_approval::escape(label);
     fallback.write(format!("SETOK {label}\n").as_bytes())?;
+    fallback.read_reply(events)?;
+    Ok(())
+}
+
+/// The heading and the advice for a new passphrase, Assuan-escaped.
+fn guided_description(guided: &NewPassphrase) -> String {
+    let mut parts = vec![kryptopass_approval::escape(&guided.heading.to_string())];
+    parts.extend(guidance::ADVICE.iter().map(|group| {
+        group
+            .iter()
+            .map(|line| kryptopass_approval::escape(&line.to_string()))
+            .collect::<Vec<_>>()
+            .join("%0A")
+    }));
+    join_parts(&parts.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// Sends one text setting to the fallback only, swallowing its reply. An older
+/// pinentry may refuse it; the dialog works without it.
+fn set_text(
+    fallback: &mut Fallback,
+    events: &Receiver<Event>,
+    setting: &str,
+    text: &str,
+) -> io::Result<()> {
+    let text = kryptopass_approval::escape(text);
+    fallback.write(format!("{setting} {text}\n").as_bytes())?;
     fallback.read_reply(events)?;
     Ok(())
 }

@@ -122,15 +122,8 @@ fn question(
     if hinted {
         log::write("remote: the phone may answer; local dialog opens too");
     }
-    let (purpose, caller_summary) = dialog::requester(prompt, trusted);
-    let plan = DialogPlan::apply(
-        fallback,
-        events,
-        prompt,
-        purpose,
-        caller_summary.as_deref(),
-        hinted,
-    )?;
+    let requester = dialog::requester(prompt, trusted);
+    let plan = DialogPlan::apply(fallback, events, prompt, &requester, hinted)?;
     fallback.write(command.bytes())?;
     if relay::relay(agent_in, agent_out, fallback, events, prompt, &mut pending)? {
         remote::entered(prompt);

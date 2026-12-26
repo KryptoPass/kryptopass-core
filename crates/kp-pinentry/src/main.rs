@@ -6,6 +6,7 @@
 mod assuan;
 mod dialog;
 mod fallback;
+mod guidance;
 mod i18n;
 mod key_summary;
 mod locate;
@@ -15,6 +16,7 @@ mod proxy;
 mod purpose;
 mod relay;
 mod remote;
+mod strength;
 
 use std::io::BufWriter;
 use std::process::ExitCode;

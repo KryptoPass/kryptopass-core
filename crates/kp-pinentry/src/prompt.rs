@@ -29,6 +29,8 @@ pub struct Prompt {
     pub external_cache: bool,
     /// gpg-agent chose the accept button text itself; it is kept.
     pub(crate) ok_from_agent: bool,
+    /// gpg-agent asked for a strength bar itself, so it also fills it.
+    pub(crate) bar_from_agent: bool,
     /// A passphrase from the phone already answered a prompt on this connection.
     pub remote_passphrase_used: std::cell::Cell<bool>,
     pub last_command: String,
@@ -53,6 +55,7 @@ impl Prompt {
             "SETERROR" => self.retry = !argument.is_empty(),
             "SETREPEAT" => self.repeat = true,
             "SETOK" => self.ok_from_agent = true,
+            "SETQUALITYBAR" => self.bar_from_agent = true,
             "RESET" => self.clear(),
             "OPTION" => {
                 let (name, value) = split_option(&argument);
@@ -111,6 +114,7 @@ impl Prompt {
         self.repeat = false;
         self.external_cache = false;
         self.ok_from_agent = false;
+        self.bar_from_agent = false;
         self.trusted_label = None;
     }
 

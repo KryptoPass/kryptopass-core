@@ -18,7 +18,10 @@ pub enum Purpose {
 
 /// Title used when nothing better is known, so pinentry does not invent
 /// `[pid]@host (command...)`.
-pub const FALLBACK_TITLE: &str = "KryptoPass";
+pub const FALLBACK_TITLE: &str = APP_NAME;
+
+/// The app's display name, also the user ID of the vault key its setup creates.
+pub const APP_NAME: &str = "KryptoPass";
 
 impl Purpose {
     /// Window title: the action, not the application. `None` when the action
@@ -35,6 +38,8 @@ impl Purpose {
                 CallerAction::GpgExportSecretKey => ki18nc!("@title:window", "Export private key"),
                 CallerAction::GpgDeleteSecretKey => ki18nc!("@title:window", "Delete private key"),
                 CallerAction::GpgChangePassphrase => ki18nc!("@title:window", "Change passphrase"),
+                CallerAction::GpgGenerateKey => ki18nc!("@title:window", "Create passphrase"),
+                CallerAction::GpgAddSubkey => ki18nc!("@title:window", "Prepare key"),
                 CallerAction::SshAuth => ki18nc!("@title:window", "SSH authentication"),
                 CallerAction::GitPush => ki18nc!("@title:window", "Push changes"),
                 CallerAction::GitFetch => ki18nc!("@title:window", "Download changes"),
@@ -59,6 +64,7 @@ impl Purpose {
             Purpose::Caller(CallerAction::GpgDeleteSecretKey) => {
                 ki18nc!("@action:button", "Delete")
             }
+            Purpose::Caller(CallerAction::GpgAddSubkey) => ki18nc!("@action:button", "Continue"),
             _ => ki18nc!("@action:button", "Unlock"),
         }
     }

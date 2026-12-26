@@ -365,10 +365,12 @@ impl CallerFields {
 }
 
 fn approval_action(action: CallerAction) -> ApprovalAction {
-    // There is no dedicated wire code for `Unknown`; it travels as
+    // There is no dedicated wire code for these; they travel as
     // `Unspecified` (0), while `requester` still carries the human summary.
     match action {
-        CallerAction::Unknown => ApprovalAction::Unspecified,
+        CallerAction::Unknown | CallerAction::GpgGenerateKey | CallerAction::GpgAddSubkey => {
+            ApprovalAction::Unspecified
+        }
         CallerAction::GitCommitSign => ApprovalAction::GitCommitSign,
         CallerAction::GitTagSign => ApprovalAction::GitTagSign,
         CallerAction::GpgSign => ApprovalAction::GpgSign,

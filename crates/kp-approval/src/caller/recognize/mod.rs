@@ -22,7 +22,9 @@ pub(super) use gpg::parse_gpg_action;
 #[cfg(test)]
 pub(super) use ssh::parse_ssh_host;
 
-/// What a program was asked to do, and on what (an SSH host).
+pub(super) use gpg::PRODUCT_NAME as GNUPG;
+
+/// What a program was asked to do, and on what (an SSH host, a new key's user ID).
 pub(super) struct Recognized {
     pub action: CallerAction,
     pub target: Option<String>,
