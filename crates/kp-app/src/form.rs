@@ -45,7 +45,7 @@ pub struct FormField {
     pub markdown: bool,
     pub digits: Option<DigitCount>,
     pub choices: Vec<FormChoice>,
-    /// Offers a generate button; see [`crate::generate_for`].
+    /// Offers a generate button.
     pub generator: bool,
     pub autocomplete: Option<Autocomplete>,
 }

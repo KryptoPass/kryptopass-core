@@ -2,9 +2,8 @@
 //!
 //! It joins the pieces below it: the vault use cases (`kp-core`), the SQLite
 //! store (`kp-store`), GnuPG through `kp-openpgp`, templates
-//! (`kp-template`), generators (`kp-generator`) and private search
-//! (`kp-search`). A UI only adapts these types to its widgets; it holds no
-//! logic of its own.
+//! (`kp-template`) and private search (`kp-search`). A UI only adapts these
+//! types to its widgets; it holds no logic of its own.
 //!
 //! Every call blocks (GnuPG, SQLite) and some wait for pinentry, so callers
 //! run them off the UI thread.
@@ -16,7 +15,6 @@ mod certification;
 mod draft;
 mod error;
 mod form;
-mod generator;
 mod import;
 mod login;
 mod search;
@@ -29,7 +27,6 @@ pub use certification::{KeyringTrust, certify_device, revoke_device};
 pub use draft::{Draft, Origin};
 pub use error::AppError;
 pub use form::{Form, FormChoice, FormField, FormSection};
-pub use generator::{generate_for, settings_for};
 pub use import::{Adaptations, PreparedImport, importers, prepare_import, read_export};
 pub use login::{Candidate, Credentials, candidates, credentials, new_login, with_password};
 pub use search::{VaultSearchSource, catalog_records};

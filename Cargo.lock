@@ -1828,7 +1828,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "kp-core",
- "kp-generator",
  "kp-identity",
  "kp-import",
  "kp-keystate",

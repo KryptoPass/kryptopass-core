@@ -3,7 +3,6 @@
 use kp_template::LibraryError;
 use kryptopass_core::ActionError;
 use kryptopass_core::vault::VaultError;
-use kryptopass_generator::GeneratorError;
 use kryptopass_import::ImportError;
 use thiserror::Error;
 
@@ -21,12 +20,8 @@ pub enum AppError {
     Keyring(#[from] kryptopass_openpgp::Error),
     #[error("the passphrase could not be forgotten")]
     KeyCache(#[from] kryptopass_keystate::ForgetError),
-    #[error(transparent)]
-    Generator(#[from] GeneratorError),
     #[error("the template has no such field")]
     UnknownField,
-    #[error("the field has no generator")]
-    NoGenerator,
     #[error("the value does not fit the field")]
     WrongShape,
     #[error("the item has no login to fill")]
@@ -50,9 +45,7 @@ impl AppError {
             Self::Vault(error) => error.code(),
             Self::Keyring(kryptopass_openpgp::Error::Canceled) => "canceled",
             Self::Keyring(_) | Self::KeyCache(_) => "keyring-failed",
-            Self::Generator(_) => "generator-failed",
             Self::UnknownField => "unknown-field",
-            Self::NoGenerator => "no-generator",
             Self::WrongShape => "wrong-shape",
             Self::NotFillable => "not-fillable",
             Self::InvalidTotp => "invalid-totp",
