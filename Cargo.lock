@@ -2008,6 +2008,7 @@ name = "kp-generator-catalog"
 version = "0.1.0"
 dependencies = [
  "kp-generator",
+ "kp-sites",
  "rand_chacha",
  "serde",
  "serde_json",

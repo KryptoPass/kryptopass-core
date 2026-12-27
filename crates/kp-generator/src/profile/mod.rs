@@ -1,11 +1,13 @@
 //! What a person wants to generate, read from a TOML file.
 
+mod change;
 mod error;
 mod parse;
 mod selector;
 mod sets;
 mod toml;
 
+pub use change::CharacterClass;
 pub use error::{ParseError, ParseErrorKind};
 pub use parse::parse_profile;
 

@@ -7,6 +7,7 @@ can be used on any site.
 | Data | Origin |
 |---|---|
 | `data/profiles/<language>/<name>.toml` | Ours, in the generator's own format |
+| `data/profiles/<name>.toml` | The same, for any language |
 | `data/apple/password-rules.json` | [Password Manager Resources](https://github.com/apple/password-manager-resources) at the commit in `commit.txt`, unchanged |
 
 The build reads all of it with the same code as the apps, so a wrong profile or

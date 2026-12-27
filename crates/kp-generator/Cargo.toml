@@ -16,8 +16,8 @@ kryptopass-unicode = { package = "kp-unicode", path = "../kp-unicode" }
 # Logarithms that do not depend on the C library of each system.
 libm = "0.2"
 num-bigint = "0.4.8"
-# 0.6 is the last version with `CryptoRngCore`.
-rand_core = { version = "0.6.4", default-features = false }
+# 0.6 is the last version with `CryptoRngCore`. `getrandom` brings `OsRng`.
+rand_core = { version = "0.6.4", default-features = false, features = ["getrandom"] }
 thiserror = "2.0"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 unicode-normalization = "0.1.25"

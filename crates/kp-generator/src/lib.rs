@@ -37,7 +37,7 @@
 //!     panic!("80 bits need 13 characters");
 //! };
 //! assert_eq!(alternative.size(), PlanSize::Characters(12));
-//! // `rng` is the generator of the operating system in an app.
+//! // In an app, `rng` is `rand_core::OsRng`.
 //! let secret = generate(&alternative, &mut rng)?;
 //! assert_eq!(secret.as_str().chars().count(), 12);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -66,6 +66,8 @@ pub use budget::{BudgetLimit, ComputeBudget};
 pub use generate::{GenerateError, GeneratedSecret, generate};
 pub use inspect::{Coverage, TextInspection, inspect};
 pub use plan::{Plan, PlanSize};
-pub use profile::{Goal, ParseError, ParseErrorKind, Profile, ProfileKind, parse_profile};
+pub use profile::{
+    CharacterClass, Goal, ParseError, ParseErrorKind, Profile, ProfileKind, parse_profile,
+};
 pub use rand_core;
 pub use site::{SitePolicy, SiteQuota, SiteViolation};

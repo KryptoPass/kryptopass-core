@@ -73,6 +73,25 @@ pub enum ConflictKind {
     },
 }
 
+impl ConflictKind {
+    /// Stable, language-neutral code for the apps to translate.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::LengthRange { .. } => "length-range",
+            Self::EntropyOutOfReach { .. } => "entropy-out-of-reach",
+            Self::QuotasExceedLength { .. } => "quotas-exceed-length",
+            Self::QuotaBounds { .. } => "quota-bounds",
+            Self::MissingCharacters { .. } => "missing-characters",
+            Self::RestrictedCharacters { .. } => "restricted-characters",
+            Self::EmptyAlphabet => "empty-alphabet",
+            Self::MaxBytes { .. } => "max-bytes",
+            Self::MaxConsecutive { .. } => "max-consecutive",
+            Self::ModeMismatch { .. } => "mode-mismatch",
+        }
+    }
+}
+
 impl Conflict {
     /// Without repetitions, in the same order.
     pub(super) fn all(origin: ConflictOrigin, kinds: Vec<ConflictKind>) -> Vec<Self> {

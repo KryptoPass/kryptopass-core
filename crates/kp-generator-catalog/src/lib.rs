@@ -1,8 +1,9 @@
-//! What the password generator comes with: [`Profiles`] for each language and
-//! [`Sites`], the rules of the pages that are known to be picky.
+//! What the password generator comes with: [`Profiles`], most of them for a
+//! language, and [`Sites`], the rules of the pages that are known to be picky.
 //!
 //! They are separate because one is what a person wants and the other what a
-//! page allows. Any profile can be combined with any site.
+//! page allows. Any profile can be combined with any site, which is what a
+//! [`Request`] does for the apps.
 //!
 //! Both are compiled in, and both can be read from files while running.
 //!
@@ -27,9 +28,12 @@
 
 #![forbid(unsafe_code)]
 
+mod address;
 mod files;
 mod profiles;
+mod request;
 mod sites;
 
 pub use profiles::{ProfileEntry, Profiles, Rejected, RejectedReason};
+pub use request::{Analysis, Request, UnknownProfile};
 pub use sites::{Site, Sites, SitesError};

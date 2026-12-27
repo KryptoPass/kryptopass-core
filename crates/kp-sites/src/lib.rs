@@ -93,6 +93,11 @@ impl Page {
     }
 }
 
+/// The host of a saved address, without its port.
+pub fn saved_host(saved: &str) -> Option<String> {
+    read_saved(saved).map(|(place, _)| place.host.to_string())
+}
+
 /// The host of a saved address to show to the user, with its port when it is
 /// not the usual one.
 pub fn saved_address(saved: &str) -> Option<String> {

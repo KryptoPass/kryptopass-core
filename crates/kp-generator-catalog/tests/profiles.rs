@@ -12,9 +12,8 @@ use kryptopass_generator::{
 use kryptopass_generator_catalog::{ProfileEntry, Profiles, RejectedReason};
 use rand_chacha::ChaCha20Rng;
 
-const LANGUAGES: [&str; 11] = [
-    "cs", "de", "en", "es", "fr", "it", "ja", "ko", "pt", "ru", "zh",
-];
+/// Those with letters of their own. English uses the universal profile.
+const LANGUAGES: [&str; 10] = ["cs", "de", "es", "fr", "it", "ja", "ko", "pt", "ru", "zh"];
 
 fn plan(entry: &ProfileEntry) -> Plan {
     match analyze(entry.profile(), None, &ComputeBudget::default()) {
@@ -39,14 +38,21 @@ fn every_language_has_a_password_and_those_with_words_a_passphrase() {
     let named = |name: &str, languages: &[&str]| -> Vec<String> {
         languages.iter().map(|it| format!("{it}/{name}")).collect()
     };
+    let of_languages = |kind| {
+        let entries = of_kind(kind).into_iter();
+        ids(entries.filter(|entry| entry.language().is_some()))
+    };
     assert_eq!(
-        ids(of_kind(ProfileKind::Password)),
+        of_languages(ProfileKind::Password),
         named("password", &LANGUAGES)
     );
     assert_eq!(
-        ids(of_kind(ProfileKind::Passphrase)),
+        of_languages(ProfileKind::Passphrase),
         named("passphrase", &["cs", "en", "es", "fr", "it", "pt"])
     );
+    let for_any = Profiles::built_in().iter();
+    let for_any = for_any.filter(|entry| entry.language().is_none());
+    assert_eq!(ids(for_any), ["password", "pin"]);
     for entry in Profiles::built_in().iter() {
         assert!(entry.profile().name().is_some(), "{}", entry.id());
     }
@@ -58,7 +64,8 @@ fn every_profile_is_strong_on_its_own() {
         let plan = plan(entry);
         let (size, bits) = match entry.profile().kind() {
             ProfileKind::Passphrase => (PlanSize::Words(6), 71.0),
-            _ => (PlanSize::Characters(20), 120.0),
+            ProfileKind::Password => (PlanSize::Characters(20), 120.0),
+            ProfileKind::Pin => (PlanSize::Characters(6), 19.9),
         };
         assert_eq!(plan.size(), size, "{}", entry.id());
         assert!(plan.entropy_bits() > bits, "{}: {plan:?}", entry.id());
