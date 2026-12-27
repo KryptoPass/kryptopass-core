@@ -27,18 +27,18 @@ const MAX_URLS_TOTAL: usize = MAX_SERVERS * MAX_URLS_PER_SERVER;
 const MAX_CREDENTIAL_BYTES: usize = 1024;
 const CACHE_SKEW_SECONDS: u64 = 120;
 const MAX_CACHE_ENTRIES: usize = 64;
-const SIGNING_DOMAIN: &[u8] = b"KryptoPass TURN credentials v1\0";
+const SIGNING_DOMAIN: &[u8] = b"KryptoPass TURN credentials v2\0";
 
 static CACHE: OnceLock<Mutex<HashMap<CacheKey, CacheEntry>>> = OnceLock::new();
 
 struct CacheKey {
     origin: String,
-    device_id: [u8; 32],
+    signing_key: [u8; 32],
 }
 
 impl PartialEq for CacheKey {
     fn eq(&self, other: &Self) -> bool {
-        self.origin == other.origin && self.device_id == other.device_id
+        self.origin == other.origin && self.signing_key == other.signing_key
     }
 }
 
@@ -47,7 +47,7 @@ impl Eq for CacheKey {}
 impl std::hash::Hash for CacheKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.origin.hash(state);
-        self.device_id.hash(state);
+        self.signing_key.hash(state);
     }
 }
 
@@ -56,10 +56,12 @@ struct CacheEntry {
     cache_until: u64,
 }
 
+/// Carries the public signing key, from which the server derives the device
+/// id, so it can serve devices it was not told about.
 #[derive(Serialize)]
 struct CredentialRequest<'a> {
     v: u8,
-    device: &'a str,
+    key: &'a str,
     timestamp: u64,
     nonce: &'a str,
     signature: &'a str,
@@ -105,14 +107,14 @@ pub(crate) enum BrokerFailure {
 /// device; a success fills the same cache as a normal fetch.
 pub(crate) async fn probe_credentials<F>(
     origin: &str,
-    device_id: [u8; 32],
+    signing_key: [u8; 32],
     signer: F,
     guard: &NetworkPolicyGuard,
 ) -> Result<(), BrokerFailure>
 where
     F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
 {
-    request_credentials(origin, device_id, signer, guard)
+    request_credentials(origin, signing_key, signer, guard)
         .await
         .map(|_| ())
 }
@@ -122,17 +124,17 @@ where
 /// The response is accepted only for the official Cloudflare TURN endpoints.
 /// TCP/TLS endpoints are validated and then omitted because this WebRTC build
 /// supports TURN over UDP only. Successful credentials are kept in a bounded
-/// process-memory cache keyed by broker origin and local device ID.
+/// process-memory cache keyed by broker origin and local signing key.
 pub(super) async fn fetch_credentials<F>(
     origin: &str,
-    device_id: [u8; 32],
+    signing_key: [u8; 32],
     signer: F,
     guard: &NetworkPolicyGuard,
 ) -> Result<Vec<IceServerConfig>, LanError>
 where
     F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
 {
-    request_credentials(origin, device_id, signer, guard)
+    request_credentials(origin, signing_key, signer, guard)
         .await
         .map_err(|failure| {
             match failure {
@@ -149,7 +151,7 @@ where
 
 async fn request_credentials<F>(
     origin: &str,
-    device_id: [u8; 32],
+    signing_key: [u8; 32],
     signer: F,
     guard: &NetworkPolicyGuard,
 ) -> Result<Vec<IceServerConfig>, BrokerFailure>
@@ -158,13 +160,13 @@ where
 {
     const INVALID: BrokerFailure = BrokerFailure::Invalid;
     validate_origin(origin, false).map_err(|_| INVALID)?;
-    if device_id.iter().all(|byte| *byte == 0) {
+    if signing_key.iter().all(|byte| *byte == 0) {
         return Err(INVALID);
     }
 
     let cache_key = CacheKey {
         origin: origin.to_owned(),
-        device_id,
+        signing_key,
     };
     let now = unix_time().map_err(|_| INVALID)?;
     if let Some(servers) = cached_servers(&cache_key, now).map_err(|_| INVALID)? {
@@ -174,14 +176,14 @@ where
     let timestamp = now;
     let nonce = fresh_nonce().map_err(|_| INVALID)?;
     let signature_message =
-        signing_message(origin, &device_id, timestamp, &nonce).map_err(|_| INVALID)?;
+        signing_message(origin, &signing_key, timestamp, &nonce).map_err(|_| INVALID)?;
     let signature = signer(&signature_message);
-    let device_hex = lower_hex(&device_id);
+    let key_hex = lower_hex(&signing_key);
     let nonce_hex = lower_hex(&nonce);
     let signature_hex = lower_hex(&signature);
     let request = CredentialRequest {
-        v: 1,
-        device: &device_hex,
+        v: 2,
+        key: &key_hex,
         timestamp,
         nonce: &nonce_hex,
         signature: &signature_hex,
@@ -327,7 +329,7 @@ fn store_cache(
                 .min_by_key(|(_, entry)| entry.cache_until)
                 .map(|(key, _)| CacheKey {
                     origin: key.origin.clone(),
-                    device_id: key.device_id,
+                    signing_key: key.signing_key,
                 })
         {
             cache.remove(&oldest);
@@ -372,7 +374,7 @@ fn validate_origin(origin: &str, allow_loopback_http: bool) -> Result<(), LanErr
 
 fn signing_message(
     origin: &str,
-    device_id: &[u8; 32],
+    signing_key: &[u8; 32],
     timestamp: u64,
     nonce: &[u8; 32],
 ) -> Result<Vec<u8>, LanError> {
@@ -381,7 +383,7 @@ fn signing_message(
     message.extend_from_slice(SIGNING_DOMAIN);
     message.extend_from_slice(&origin_len.to_be_bytes());
     message.extend_from_slice(origin.as_bytes());
-    message.extend_from_slice(device_id);
+    message.extend_from_slice(signing_key);
     message.extend_from_slice(&timestamp.to_be_bytes());
     message.extend_from_slice(nonce);
     Ok(message)

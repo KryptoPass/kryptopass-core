@@ -10,7 +10,7 @@ use std::{
 
 use kryptopass_devices::{ConnectionState, DeviceDirectory};
 use kryptopass_identity::{DeviceId, PublicIdentity};
-use kryptopass_lan::{RelayGuest, RelayHost, RelayRoute, ResumeAttempt};
+use kryptopass_lan::{LanError, RelayRoom, RelayRoute, ResumeAttempt};
 use kryptopass_net::NetworkUse;
 use tokio::sync::watch;
 
@@ -22,6 +22,14 @@ const DIAL_GRACE: Duration = Duration::from_secs(15);
 /// Extra wait for the device with the higher id, so two devices that dial
 /// each other at once rarely collide; the lower id usually goes first.
 const DIAL_HIGHER_ID_DELAY: Duration = Duration::from_secs(4);
+/// One stay in a room: this long, plus a random part so that devices do not
+/// all come back at once. The relay ends any stay at six hours.
+const ROOM_WAIT: Duration = Duration::from_secs(3 * 60 * 60);
+const ROOM_WAIT_SPREAD: Duration = Duration::from_secs(2 * 60 * 60);
+/// A wait that lasted this long proves the relay works, however it ended.
+const QUIET_WAIT: Duration = Duration::from_secs(60);
+/// A restarting relay drops everyone at once; they return over this time.
+const RETURN_SPREAD: Duration = Duration::from_secs(10);
 
 pub(super) struct RelayWorker {
     route: RelayRoute,
@@ -75,140 +83,17 @@ impl OwnerRuntime {
             if self.relay_workers.contains_key(&peer) {
                 continue;
             }
-            let host = Arc::clone(host);
-            let devices = devices.clone();
-            let policy = Arc::clone(policy);
-            let commands = self.command_sender.clone();
-            let (cancel, mut cancelled) = watch::channel(false);
-            let task_route = route.clone();
-            let task_network_guard = network_guard.clone();
-            let task = tokio::spawn(async move {
-                let mut failures = 0_u32;
-                loop {
-                    if *cancelled.borrow() {
-                        break;
-                    }
-                    let idle = devices.snapshot().get(&peer).is_some_and(|d| {
-                        matches!(
-                            d.connection,
-                            ConnectionState::Disconnected | ConnectionState::Failed
-                        )
-                    }) && policy.lock().is_ok_and(|p| {
-                        !p.suppressed.contains(&peer)
-                            && !p.active.contains(&peer)
-                            && !p.negotiating.contains(&peer)
-                    });
-                    if !idle {
-                        tokio::select! {
-                            _ = cancelled.changed() => break,
-                            _ = tokio::time::sleep(Duration::from_secs(1)) => continue,
-                        }
-                    }
-                    let expected = match host.lookup(peer) {
-                        Ok(p) => p,
-                        Err(_) => break,
-                    };
-                    let mut session_id = [0_u8; 16];
-                    if getrandom::fill(&mut session_id).is_err()
-                        || session_id.iter().all(|v| *v == 0)
-                    {
-                        break;
-                    }
-                    let authorize_host = Arc::clone(&host);
-                    let authorize_devices = devices.clone();
-                    let authorize_policy = Arc::clone(&policy);
-                    let operation_guard = task_network_guard.clone();
-                    let operation = async {
-                        operation_guard
-                            .preflight(NetworkUse::Internet)
-                            .map_err(|_| kryptopass_lan::LanError::NetworkPolicy)?;
-                        let (ice_config, ice_policy) =
-                            host.internet_ice_configuration(&operation_guard).await?;
-                        let relay = RelayHost::connect_with_privacy(
-                            task_route.clone(),
-                            ice_config,
-                            ice_policy,
-                            operation_guard.clone(),
-                        )
-                        .await?;
-                        relay
-                            .accept(session_id, move |selector| {
-                                if selector != *peer.as_bytes()
-                                    || authorize_host.lookup(peer).ok() != Some(expected)
-                                {
-                                    return false;
-                                }
-                                if !authorize_devices.snapshot().get(&peer).is_some_and(|d| {
-                                    d.identity == expected
-                                        && matches!(
-                                            d.connection,
-                                            ConnectionState::Disconnected | ConnectionState::Failed
-                                        )
-                                }) {
-                                    return false;
-                                }
-                                authorize_policy.lock().is_ok_and(|mut p| {
-                                    p.prune_failures(peer);
-                                    if p.suppressed.contains(&peer)
-                                        || p.active.contains(&peer)
-                                        || p.negotiating.contains(&peer)
-                                        || p.cooling_until.contains_key(&peer)
-                                        || p.active.len() + p.negotiating.len()
-                                            >= super::MAX_OWNED_SESSIONS
-                                    {
-                                        return false;
-                                    }
-                                    p.negotiating.insert(peer);
-                                    true
-                                })
-                            })
-                            .await
-                    };
-                    let result = tokio::select! {
-                        _ = cancelled.changed() => { clear_negotiating(&policy, peer); break; }
-                        result = operation => result,
-                    };
-                    match result {
-                        Ok(attempt) => {
-                            if commands
-                                .send(OwnerCommand::RelayIncoming(Box::new(attempt)))
-                                .await
-                                .is_err()
-                            {
-                                break;
-                            }
-                            failures = 0;
-                        }
-                        Err(kryptopass_lan::LanError::NetworkPolicy) => {
-                            clear_negotiating(&policy, peer);
-                            failures = 0;
-                        }
-                        Err(_) => {
-                            clear_negotiating(&policy, peer);
-                            record_failure(&policy, peer);
-                            failures = failures.saturating_add(1);
-                        }
-                    }
-                    // A bounded group of attempts is followed by a cool-down. Waiting for
-                    // a relay never blocks LAN acceptance or causes trust to be rewritten.
-                    let pause = match failures {
-                        0 => 1,
-                        1 => 2,
-                        2 => 4,
-                        3 => 8,
-                        4 => 16,
-                        _ => {
-                            failures = 0;
-                            300
-                        }
-                    };
-                    tokio::select! {
-                        _ = cancelled.changed() => break,
-                        _ = tokio::time::sleep(Duration::from_secs(pause)) => {},
-                    }
-                }
-                clear_negotiating(&policy, peer);
-            });
+            let (cancel, cancelled) = watch::channel(false);
+            let task = tokio::spawn(host_loop(RoomContext {
+                host: Arc::clone(host),
+                devices: devices.clone(),
+                policy: Arc::clone(policy),
+                commands: self.command_sender.clone(),
+                route: route.clone(),
+                guard: network_guard.clone(),
+                peer,
+                cancelled,
+            }));
             self.relay_workers.insert(
                 peer,
                 RelayWorker {
@@ -270,7 +155,7 @@ impl OwnerRuntime {
                 "dial worker started"
             );
             let (cancel, cancelled) = watch::channel(false);
-            let task = tokio::spawn(dial_loop(DialContext {
+            let task = tokio::spawn(dial_loop(RoomContext {
                 host: Arc::clone(host),
                 devices: devices.clone(),
                 policy: Arc::clone(policy),
@@ -317,7 +202,7 @@ impl OwnerRuntime {
     }
 }
 
-struct DialContext {
+struct RoomContext {
     host: Arc<super::super::PeerHost>,
     devices: DeviceDirectory,
     policy: Arc<Mutex<AcceptPolicy>>,
@@ -328,16 +213,30 @@ struct DialContext {
     cancelled: watch::Receiver<bool>,
 }
 
-/// Why one dial round ended without a carrier.
-enum DialMiss {
+/// Why one round in a room ended without a carrier.
+enum Miss {
+    /// Nobody came. Not a failure: the room is simply opened again.
+    Quiet,
     /// The peer connected some other way, or another attempt holds it.
     Busy,
     /// The network policy changed; not the peer's fault.
     Policy,
-    /// The room stayed empty or the relay was unreachable.
-    NoHost(kryptopass_lan::LanError),
-    /// Negotiation failed after this device claimed the peer.
-    Failed(kryptopass_lan::LanError),
+    /// The relay could not be reached or did not keep the place.
+    NoRoom(LanError),
+    /// The other side came, but this device did not take the attempt.
+    Refused,
+    /// The other side came and the negotiation failed.
+    Failed(LanError),
+}
+
+impl Miss {
+    fn failed(error: LanError) -> Self {
+        match error {
+            LanError::NetworkPolicy => Self::Policy,
+            LanError::UnauthorizedDevice => Self::Refused,
+            error => Self::Failed(error),
+        }
+    }
 }
 
 fn short(peer: &DeviceId) -> String {
@@ -389,7 +288,189 @@ fn claim(
     })
 }
 
-async fn dial_loop(context: DialContext) {
+/// Waits in the room this device holds for `peer`, for as long as the peer is
+/// not connected some other way.
+async fn host_loop(context: RoomContext) {
+    let mut cancelled = context.cancelled.clone();
+    let peer = context.peer;
+    let tag = short(&peer);
+    let mut failures = 0_u32;
+    loop {
+        if *cancelled.borrow() {
+            break;
+        }
+        if !peer_idle(&context.devices, &context.policy, peer) {
+            tokio::select! {
+                _ = cancelled.changed() => break,
+                () = tokio::time::sleep(Duration::from_secs(1)) => continue,
+            }
+        }
+        let Ok(expected) = context.host.lookup(peer) else {
+            tracing::info!(phase = "peer_room", peer = %tag, "peer no longer trusted");
+            break;
+        };
+        let result = tokio::select! {
+            _ = cancelled.changed() => break,
+            result = host_once(&context, expected) => result,
+        };
+        let miss = match result {
+            Ok(attempt) => {
+                tracing::info!(phase = "peer_room", peer = %tag, stage = "carrier", "carrier ready; starting Noise");
+                if context
+                    .commands
+                    .send(OwnerCommand::RelayIncoming(Box::new(attempt)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                None
+            }
+            Err(miss) => Some(miss),
+        };
+        let pause = settle(&context, "peer_room", miss, &mut failures);
+        tokio::select! {
+            _ = cancelled.changed() => break,
+            () = tokio::time::sleep(pause) => {},
+        }
+    }
+    clear_negotiating(&context.policy, peer);
+}
+
+async fn host_once(context: &RoomContext, expected: PublicIdentity) -> Result<ResumeAttempt, Miss> {
+    let mut session_id = [0_u8; 16];
+    getrandom::fill(&mut session_id).map_err(|_| Miss::NoRoom(LanError::InvalidSession))?;
+    let room = await_peer(
+        context,
+        RelayRoom::open_host(&context.route, context.guard.clone()),
+    )
+    .await?;
+    let (ice_config, ice_policy) = context
+        .host
+        .internet_ice_configuration(&context.guard)
+        .await
+        .map_err(Miss::failed)?;
+    let peer = context.peer;
+    let (host, devices, policy) = (
+        Arc::clone(&context.host),
+        context.devices.clone(),
+        Arc::clone(&context.policy),
+    );
+    room.into_host(ice_config, ice_policy)
+        .map_err(Miss::failed)?
+        .accept(session_id, move |selector| {
+            selector == *peer.as_bytes() && claim(&host, &devices, &policy, peer, expected)
+        })
+        .await
+        .map_err(Miss::failed)
+}
+
+/// Holds a place until the other side is there, and gives it up as soon as
+/// the peer is reached some other way. Waiting does not claim the peer.
+async fn await_peer(
+    context: &RoomContext,
+    open: impl Future<Output = Result<RelayRoom, LanError>>,
+) -> Result<RelayRoom, Miss> {
+    let no_room = |error| match error {
+        LanError::NetworkPolicy => Miss::Policy,
+        error => Miss::NoRoom(error),
+    };
+    let mut room = open.await.map_err(no_room)?;
+    let started = tokio::time::Instant::now();
+    let result = tokio::select! {
+        result = room.wait(ROOM_WAIT + random_up_to(ROOM_WAIT_SPREAD)) => result,
+        () = until_busy(context) => {
+            room.leave().await;
+            return Err(Miss::Busy);
+        }
+    };
+    let waited = started.elapsed();
+    match result {
+        Ok(()) => {
+            tracing::info!(
+                peer = %short(&context.peer),
+                stage = "ready",
+                waited_secs = waited.as_secs(),
+                "the peer is in the room"
+            );
+            Ok(room)
+        }
+        Err(LanError::Timeout) => {
+            room.leave().await;
+            Err(Miss::Quiet)
+        }
+        Err(LanError::Signaling) if waited >= QUIET_WAIT => Err(Miss::Quiet),
+        Err(error) => Err(no_room(error)),
+    }
+}
+
+async fn until_busy(context: &RoomContext) {
+    while peer_idle(&context.devices, &context.policy, context.peer) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Logs how a round ended, updates the peer's state, and says how long to
+/// wait before the next one.
+fn settle(
+    context: &RoomContext,
+    phase: &'static str,
+    miss: Option<Miss>,
+    failures: &mut u32,
+) -> Duration {
+    let peer = context.peer;
+    let tag = short(&peer);
+    let failed = match miss {
+        None => false,
+        Some(Miss::Quiet) => {
+            tracing::info!(phase, peer = %tag, reason = "quiet", "nobody came; opening the room again");
+            *failures = 0;
+            return Duration::from_secs(1) + random_up_to(RETURN_SPREAD);
+        }
+        Some(Miss::Busy) => {
+            tracing::info!(phase, peer = %tag, reason = "busy", "room given up");
+            false
+        }
+        Some(Miss::Policy) => {
+            tracing::info!(phase, peer = %tag, reason = "network_policy", "room closed");
+            clear_negotiating(&context.policy, peer);
+            false
+        }
+        Some(Miss::NoRoom(error)) => {
+            tracing::info!(phase, peer = %tag, reason = %error, "relay room unavailable");
+            true
+        }
+        Some(Miss::Refused) => {
+            tracing::info!(phase, peer = %tag, reason = "refused", "attempt not taken");
+            true
+        }
+        Some(Miss::Failed(error)) => {
+            tracing::warn!(phase, peer = %tag, reason = %error, "negotiation failed");
+            clear_negotiating(&context.policy, peer);
+            record_failure(&context.policy, peer);
+            true
+        }
+    };
+    *failures = if failed {
+        failures.saturating_add(1)
+    } else {
+        0
+    };
+    // A few quick attempts, then a long rest. Waiting for a relay never blocks
+    // LAN acceptance or causes trust to be rewritten.
+    let pause = match *failures {
+        0 => 1,
+        count @ 1..=4 => 1 << count,
+        _ => {
+            *failures = 0;
+            300
+        }
+    };
+    let pause = Duration::from_secs(pause);
+    pause + random_up_to((pause / 5).max(Duration::from_secs(1)))
+}
+
+async fn dial_loop(context: RoomContext) {
     let mut cancelled = context.cancelled.clone();
     let peer = context.peer;
     let tag = short(&peer);
@@ -413,7 +494,7 @@ async fn dial_loop(context: DialContext) {
             }
         }
         let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
-        let ready_at = since + DIAL_GRACE + id_delay + jitter();
+        let ready_at = since + DIAL_GRACE + id_delay + random_up_to(Duration::from_secs(1));
         if tokio::time::Instant::now() < ready_at {
             tokio::select! {
                 _ = cancelled.changed() => break,
@@ -425,12 +506,11 @@ async fn dial_loop(context: DialContext) {
             break;
         };
         tracing::info!(phase = "peer_dial", peer = %tag, stage = "join", "dialing the peer's room");
-        let round = dial_once(&context, expected, local);
         let result = tokio::select! {
-            _ = cancelled.changed() => { clear_negotiating(&context.policy, peer); break; }
-            result = round => result,
+            _ = cancelled.changed() => break,
+            result = dial_once(&context, expected, local) => result,
         };
-        match result {
+        let miss = match result {
             Ok(dial) => {
                 tracing::info!(phase = "peer_dial", peer = %tag, stage = "carrier", "carrier ready; starting Noise");
                 let attempt = ResumeAttempt {
@@ -446,42 +526,14 @@ async fn dial_loop(context: DialContext) {
                 {
                     break;
                 }
-                failures = 0;
+                None
             }
-            Err(DialMiss::Busy) => {
-                tracing::info!(phase = "peer_dial", peer = %tag, reason = "busy", "dial skipped");
-                failures = 0;
-            }
-            Err(DialMiss::Policy) => {
-                tracing::info!(phase = "peer_dial", peer = %tag, reason = "network_policy", "dial stopped");
-                clear_negotiating(&context.policy, peer);
-                failures = 0;
-            }
-            Err(DialMiss::NoHost(error)) => {
-                tracing::info!(phase = "peer_dial", peer = %tag, reason = %error, "peer room not answering");
-                failures = failures.saturating_add(1);
-            }
-            Err(DialMiss::Failed(error)) => {
-                tracing::warn!(phase = "peer_dial", peer = %tag, reason = %error, "dial negotiation failed");
-                clear_negotiating(&context.policy, peer);
-                record_failure(&context.policy, peer);
-                failures = failures.saturating_add(1);
-            }
-        }
-        let pause = match failures {
-            0 => 1,
-            1 => 2,
-            2 => 4,
-            3 => 8,
-            4 => 16,
-            _ => {
-                failures = 0;
-                300
-            }
+            Err(miss) => Some(miss),
         };
+        let pause = settle(&context, "peer_dial", miss, &mut failures);
         tokio::select! {
             _ = cancelled.changed() => break,
-            () = tokio::time::sleep(Duration::from_secs(pause) + jitter()) => {},
+            () = tokio::time::sleep(pause) => {},
         }
     }
     clear_negotiating(&context.policy, peer);
@@ -490,30 +542,23 @@ async fn dial_loop(context: DialContext) {
 /// One join: wait in the peer's room until it is there, claim the peer, then
 /// negotiate. Waiting does not claim, so the peer can still reach this device.
 async fn dial_once(
-    context: &DialContext,
+    context: &RoomContext,
     expected: PublicIdentity,
     local: DeviceId,
-) -> Result<kryptopass_lan::RelayDial, DialMiss> {
-    let guard = context.guard.clone();
-    guard
-        .preflight(NetworkUse::Internet)
-        .map_err(|_| DialMiss::Policy)?;
+) -> Result<kryptopass_lan::RelayDial, Miss> {
+    let room = await_peer(
+        context,
+        RelayRoom::open_join(&context.route, context.guard.clone()),
+    )
+    .await?;
     let (ice_config, ice_policy) = context
         .host
-        .internet_ice_configuration(&guard)
+        .internet_ice_configuration(&context.guard)
         .await
-        .map_err(DialMiss::NoHost)?;
-    let mut guest =
-        RelayGuest::connect_with_privacy(context.route.clone(), ice_config, ice_policy, guard)
-            .await
-            .map_err(|error| match error {
-                kryptopass_lan::LanError::NetworkPolicy => DialMiss::Policy,
-                error => DialMiss::NoHost(error),
-            })?;
-    guest.wait_for_host().await.map_err(|error| match error {
-        kryptopass_lan::LanError::NetworkPolicy => DialMiss::Policy,
-        error => DialMiss::NoHost(error),
-    })?;
+        .map_err(Miss::failed)?;
+    let guest = room
+        .into_guest(ice_config, ice_policy)
+        .map_err(Miss::failed)?;
     if !claim(
         &context.host,
         &context.devices,
@@ -521,24 +566,16 @@ async fn dial_once(
         context.peer,
         expected,
     ) {
-        return Err(DialMiss::Busy);
+        return Err(Miss::Busy);
     }
-    guest
-        .dial(*local.as_bytes())
-        .await
-        .map_err(|error| match error {
-            kryptopass_lan::LanError::NetworkPolicy => DialMiss::Policy,
-            error => DialMiss::Failed(error),
-        })
+    guest.dial(*local.as_bytes()).await.map_err(Miss::failed)
 }
 
-/// Up to one second, so retries from both sides drift apart.
-fn jitter() -> Duration {
-    let mut byte = [0_u8; 2];
-    let millis = if getrandom::fill(&mut byte).is_ok() {
-        u64::from(u16::from_le_bytes(byte)) % 1000
-    } else {
-        500
-    };
-    Duration::from_millis(millis)
+/// A random time up to `limit`, so devices that act together drift apart.
+fn random_up_to(limit: Duration) -> Duration {
+    let mut bytes = [0_u8; 4];
+    if getrandom::fill(&mut bytes).is_err() {
+        return limit / 2;
+    }
+    limit.mul_f64(f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX))
 }

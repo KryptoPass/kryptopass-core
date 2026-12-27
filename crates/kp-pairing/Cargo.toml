@@ -29,6 +29,8 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 zeroize = "1"
 
 [dev-dependencies]
+# The example passes its errors on with `?`.
+getrandom = { version = "0.3", features = ["std"] }
 kryptopass_store = { package = "kp-store", path = "../kp-store" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 rusqlite = { version = "0.41", default-features = false }

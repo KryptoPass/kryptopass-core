@@ -31,7 +31,7 @@ tracing = "0.1"
 url = "2"
 zeroize = "1"
 # Disabling defaults also disables DTLS crypto; select its standard provider explicitly.
-webrtc = { version = "=0.21.1", default-features = false, features = ["runtime-tokio", "crypto-ring"] }
+webrtc = { version = "=0.21.5", default-features = false, features = ["runtime-tokio", "crypto-ring"] }
 
 [lints]
 workspace = true

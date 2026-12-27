@@ -16,6 +16,7 @@ mod error;
 mod host;
 mod internet;
 mod outbound;
+mod relay_room;
 mod server;
 mod transport;
 mod turn;
@@ -26,6 +27,7 @@ pub use internet::{
     IceServerConfig, InternetIceConfig, InternetIceTransportPolicy, RelayDial, RelayGuest,
     RelayHost, RelayRoute,
 };
+pub use relay_room::RelayRoom;
 pub use server::{
     DEFAULT_SIGNALING_SERVER, ServerCheck, SignalingServer, TurnCheck, check_signaling_server,
 };

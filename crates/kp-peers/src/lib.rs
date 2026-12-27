@@ -191,7 +191,7 @@ impl PeerHost {
         &self,
         guard: &NetworkPolicyGuard,
     ) -> Result<(InternetIceConfig, InternetIceTransportPolicy), kryptopass_lan::LanError> {
-        let local_device_id = *self.identity.device_id().as_bytes();
+        let signing_public_key = self.identity.signing_public_key();
         // An unreadable settings file already blocks Internet use through the
         // guard; here it only means no TURN.
         let broker = self
@@ -199,7 +199,7 @@ impl PeerHost {
             .ok()
             .map(|settings| settings.server.broker_origin());
         InternetIceConfig::from_environment_with_policy(
-            local_device_id,
+            signing_public_key,
             broker.as_deref(),
             guard.relay_only(),
             guard,
@@ -222,10 +222,10 @@ impl PeerHost {
         server: &kryptopass_lan::SignalingServer,
     ) -> Result<kryptopass_lan::ServerCheck, PeerError> {
         let guard = self.network_policy_guard()?;
-        let local_device_id = *self.identity.device_id().as_bytes();
+        let signing_public_key = self.identity.signing_public_key();
         Ok(kryptopass_lan::check_signaling_server(
             server,
-            local_device_id,
+            signing_public_key,
             |message| self.identity.sign(message),
             &guard,
         )

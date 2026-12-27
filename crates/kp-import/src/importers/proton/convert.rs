@@ -416,7 +416,7 @@ fn ssh_entry(
             parsed.fingerprint(ssh_key::HashAlg::Sha256)
         )),
         algorithm: sensitive_format(format_args!("{}", parsed.algorithm())),
-        user: parsed.comment().into(),
+        user: parsed.comment().as_str_lossy().into(),
         notes,
     })
 }

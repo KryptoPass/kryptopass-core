@@ -16,14 +16,14 @@ const TURNS_TCP_443: &str = "turns:turn.cloudflare.com:443?transport=tcp";
 
 #[test]
 fn signing_message_matches_shared_desktop_android_vector_and_binds_origin() {
-    let device = std::array::from_fn(|index| index as u8);
+    let key = std::array::from_fn(|index| index as u8);
     let nonce = std::array::from_fn(|index| 0xa0 + index as u8);
-    let actual = match signing_message(TEST_ORIGIN, &device, 1_792_340_000, &nonce) {
+    let actual = match signing_message(TEST_ORIGIN, &key, 1_792_340_000, &nonce) {
         Ok(message) => message,
         Err(_) => panic!("canonical request rejected a bounded origin"),
     };
     let expected_hex = concat!(
-        "4b727970746f50617373205455524e2063726564656e7469616c7320763100",
+        "4b727970746f50617373205455524e2063726564656e7469616c7320763200",
         "0000001d68747470733a2f2f7369676e616c2e6b727970746f706173732e6f7267",
         "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         "000000006ad4f020",
@@ -31,11 +31,10 @@ fn signing_message_matches_shared_desktop_android_vector_and_binds_origin() {
     );
     assert_eq!(lower_hex(&actual), expected_hex);
 
-    let other_origin =
-        match signing_message("https://other.example", &device, 1_792_340_000, &nonce) {
-            Ok(message) => message,
-            Err(_) => panic!("canonical request rejected a bounded origin"),
-        };
+    let other_origin = match signing_message("https://other.example", &key, 1_792_340_000, &nonce) {
+        Ok(message) => message,
+        Err(_) => panic!("canonical request rejected a bounded origin"),
+    };
     assert_ne!(actual, other_origin);
 }
 

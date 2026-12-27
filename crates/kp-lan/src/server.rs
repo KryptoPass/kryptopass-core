@@ -115,7 +115,7 @@ pub enum TurnCheck {
 /// query, while the person's network settings forbid the Internet.
 pub async fn check_signaling_server<F>(
     server: &SignalingServer,
-    local_device_id: [u8; 32],
+    signing_public_key: [u8; 32],
     signer: F,
     guard: &NetworkPolicyGuard,
 ) -> Result<ServerCheck, NetworkPolicyError>
@@ -125,20 +125,16 @@ where
     guard.preflight(NetworkUse::Internet)?;
     let relay = relay_is_healthy(server, guard).await;
     guard.preflight(NetworkUse::Internet)?;
-    let turn = match turn::probe_credentials(
-        &server.broker_origin(),
-        local_device_id,
-        signer,
-        guard,
-    )
-    .await
-    {
-        Ok(()) => TurnCheck::Available,
-        Err(turn::BrokerFailure::Refused(StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED)) => {
-            TurnCheck::NotAuthorized
-        }
-        Err(_) => TurnCheck::Unavailable,
-    };
+    let turn =
+        match turn::probe_credentials(&server.broker_origin(), signing_public_key, signer, guard)
+            .await
+        {
+            Ok(()) => TurnCheck::Available,
+            Err(turn::BrokerFailure::Refused(StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED)) => {
+                TurnCheck::NotAuthorized
+            }
+            Err(_) => TurnCheck::Unavailable,
+        };
     tracing::info!(relay, turn = ?turn, "Signaling server checked");
     Ok(ServerCheck { relay, turn })
 }

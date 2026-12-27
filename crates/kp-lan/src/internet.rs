@@ -19,6 +19,7 @@ use kryptopass_net::{
 use crate::{
     LanError,
     host::{CandidatePolicy, negotiate_offer, negotiate_offer_answer},
+    relay_room::wait_ready,
     turn::fetch_credentials,
 };
 
@@ -181,14 +182,14 @@ impl InternetIceConfig {
     /// that override, broker failures retain the default STUN/direct path unless
     /// `KP_TURN_RELAY_ONLY=1` requires a relay candidate.
     pub async fn from_environment_with_turn_broker<F>(
-        local_device_id: [u8; 32],
+        signing_public_key: [u8; 32],
         signer: F,
     ) -> Result<(Self, InternetIceTransportPolicy), LanError>
     where
         F: Fn(&[u8]) -> [u8; 64] + Send + Sync,
     {
         let guard = NetworkPolicyGuard::new(NetworkPrivacyPolicy::default());
-        Self::from_environment_with_policy(local_device_id, None, false, &guard, signer).await
+        Self::from_environment_with_policy(signing_public_key, None, false, &guard, signer).await
     }
 
     /// Resolve the local privacy policy before broker access or any Internet
@@ -197,7 +198,7 @@ impl InternetIceConfig {
     /// TURN credentials come from `broker_origin`, the configured signaling
     /// server; `KP_TURN_BROKER_ORIGIN` overrides it for development.
     pub async fn from_environment_with_policy<F>(
-        local_device_id: [u8; 32],
+        signing_public_key: [u8; 32],
         broker_origin: Option<&str>,
         relay_only_requested: bool,
         guard: &NetworkPolicyGuard,
@@ -239,7 +240,7 @@ impl InternetIceConfig {
                 let operation = async {
                     match origin {
                         Ok(origin) => {
-                            fetch_credentials(&origin, local_device_id, signer, guard).await
+                            fetch_credentials(&origin, signing_public_key, signer, guard).await
                         }
                         Err(error) => Err(error),
                     }
@@ -517,11 +518,11 @@ impl RelayRoute {
         lower_hex(&self.room)
     }
 
-    fn host_url(&self) -> String {
+    pub(crate) fn host_url(&self) -> String {
         format!("{}/kp/relay/v1/{}/host", self.relay_origin, self.room_hex())
     }
 
-    fn join_url(&self) -> String {
+    pub(crate) fn join_url(&self) -> String {
         format!("{}/kp/relay/v1/{}/join", self.relay_origin, self.room_hex())
     }
 }
@@ -531,10 +532,10 @@ impl RelayRoute {
 /// Connecting opens the WebSocket but deliberately does not wait for the
 /// untrusted relay to report that a joining device is present.
 pub struct RelayHost {
-    websocket: WebSocketStream<MaybeTlsStream<TcpStream>>,
-    ice_servers: Vec<RTCIceServer>,
-    ice_policy: InternetIceTransportPolicy,
+    websocket: RelaySocket,
+    ice: IcePlan,
     privacy_guard: NetworkPolicyGuard,
+    guest_present: bool,
 }
 
 impl RelayHost {
@@ -563,14 +564,31 @@ impl RelayHost {
         ice_policy: InternetIceTransportPolicy,
         privacy_guard: NetworkPolicyGuard,
     ) -> Result<Self, LanError> {
-        let (websocket, ice_servers, ice_policy) =
-            open_relay_socket(route.host_url(), config, ice_policy, &privacy_guard).await?;
+        privacy_guard
+            .preflight(NetworkUse::Internet)
+            .map_err(|_| LanError::NetworkPolicy)?;
+        let ice = prepare_ice(config, ice_policy, &privacy_guard)?;
+        let websocket = open_relay_socket(&route.host_url(), &privacy_guard).await?;
         Ok(Self {
             websocket,
-            ice_servers,
-            ice_policy,
+            ice,
             privacy_guard,
+            guest_present: false,
         })
+    }
+
+    /// A host whose room already has the other side in it.
+    pub(crate) fn present(
+        websocket: RelaySocket,
+        ice: IcePlan,
+        privacy_guard: NetworkPolicyGuard,
+    ) -> Self {
+        Self {
+            websocket,
+            ice,
+            privacy_guard,
+            guest_present: true,
+        }
     }
 
     /// Wait for the relay pair, authorize the requested device selector, and
@@ -595,13 +613,13 @@ impl RelayHost {
             .ensure_current()
             .map_err(|_| LanError::NetworkPolicy)?;
         let transport_guard = self.privacy_guard.clone();
-        tokio::select! {
-            result = timeout(RELAY_READY_TIMEOUT, receive_ready(&mut self.websocket)) => {
-                result.map_err(|_| LanError::Timeout)??;
-            }
-            _ = self.privacy_guard.wait_for_change(Duration::from_millis(250)) => {
-                return Err(LanError::NetworkPolicy);
-            }
+        if !self.guest_present {
+            wait_ready(
+                &mut self.websocket,
+                &self.privacy_guard,
+                RELAY_READY_TIMEOUT,
+            )
+            .await?;
         }
 
         let mut attempt = timeout(SIGNALING_TIMEOUT, async move {
@@ -623,11 +641,11 @@ impl RelayHost {
             send_text(&mut self.websocket, payload).await?;
 
             let (bind_addresses, policy, rtc_policy) =
-                webrtc_plan(&self.websocket, self.ice_policy, &self.privacy_guard)?;
+                webrtc_plan(&self.websocket, self.ice.policy, &self.privacy_guard)?;
             let negotiation = negotiate_offer_answer(
                 &mut self.websocket,
                 bind_addresses,
-                self.ice_servers,
+                self.ice.servers,
                 policy,
                 rtc_policy,
             );
@@ -663,10 +681,8 @@ impl RelayHost {
 /// must still pass Noise against the expected identity.
 pub struct RelayGuest {
     websocket: RelaySocket,
-    ice_servers: Vec<RTCIceServer>,
-    ice_policy: InternetIceTransportPolicy,
+    ice: IcePlan,
     privacy_guard: NetworkPolicyGuard,
-    host_present: bool,
 }
 
 /// The transport a [`RelayGuest`] negotiated and the session id the room's
@@ -677,57 +693,25 @@ pub struct RelayDial {
 }
 
 impl RelayGuest {
-    /// Opens the room's `join` endpoint only after the local policy permits
-    /// Internet use, with the same ICE and VPN rules as [`RelayHost`].
-    pub async fn connect_with_privacy(
-        route: RelayRoute,
-        config: InternetIceConfig,
-        ice_policy: InternetIceTransportPolicy,
+    /// A guest whose room already has the host in it.
+    pub(crate) fn present(
+        websocket: RelaySocket,
+        ice: IcePlan,
         privacy_guard: NetworkPolicyGuard,
-    ) -> Result<Self, LanError> {
-        let (websocket, ice_servers, ice_policy) =
-            open_relay_socket(route.join_url(), config, ice_policy, &privacy_guard).await?;
-        tracing::info!(relay = route.relay_origin(), "relay join socket open");
-        Ok(Self {
+    ) -> Self {
+        Self {
             websocket,
-            ice_servers,
-            ice_policy,
+            ice,
             privacy_guard,
-            host_present: false,
-        })
-    }
-
-    /// Waits, up to the relay's ready limit, until the room's host is there.
-    /// Nothing is negotiated yet, so a caller may decide only now whether it
-    /// still wants this attempt.
-    pub async fn wait_for_host(&mut self) -> Result<(), LanError> {
-        if self.host_present {
-            return Ok(());
         }
-        self.privacy_guard
-            .ensure_current()
-            .map_err(|_| LanError::NetworkPolicy)?;
-        tokio::select! {
-            result = timeout(RELAY_READY_TIMEOUT, receive_ready(&mut self.websocket)) => {
-                result.map_err(|_| LanError::Timeout)??;
-            }
-            _ = self.privacy_guard.wait_for_change(Duration::from_millis(250)) => {
-                return Err(LanError::NetworkPolicy);
-            }
-        }
-        self.host_present = true;
-        tracing::info!(stage = "ready", "relay host present");
-        Ok(())
     }
 
     /// Asks the room's host for a session as `local_device_id` and negotiates
-    /// one reliable DataChannel as the WebRTC offerer. Waits for the host
-    /// first if [`Self::wait_for_host`] was not called.
+    /// one reliable DataChannel as the WebRTC offerer.
     pub async fn dial(mut self, local_device_id: [u8; 32]) -> Result<RelayDial, LanError> {
         if local_device_id.iter().all(|byte| *byte == 0) {
             return Err(LanError::InvalidSignaling);
         }
-        self.wait_for_host().await?;
         self.privacy_guard
             .ensure_current()
             .map_err(|_| LanError::NetworkPolicy)?;
@@ -744,11 +728,11 @@ impl RelayGuest {
             let session_id = receive_resume(&mut self.websocket).await?;
             tracing::info!(stage = "resume", "relay host accepted the request");
             let (bind_addresses, policy, rtc_policy) =
-                webrtc_plan(&self.websocket, self.ice_policy, &self.privacy_guard)?;
+                webrtc_plan(&self.websocket, self.ice.policy, &self.privacy_guard)?;
             let negotiation = negotiate_offer(
                 &mut self.websocket,
                 bind_addresses,
-                self.ice_servers,
+                self.ice.servers,
                 policy,
                 rtc_policy,
             );
@@ -822,34 +806,48 @@ fn webrtc_plan(
 
 pub(crate) type RelaySocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Checks the policy, shapes the ICE servers, and opens the relay WebSocket
-/// for either role. The socket the system picked is checked against the
-/// policy before any signaling message is exchanged.
-async fn open_relay_socket(
-    url: String,
+/// Validated ICE servers and the candidate policy that goes with them.
+pub(crate) struct IcePlan {
+    servers: Vec<RTCIceServer>,
+    policy: InternetIceTransportPolicy,
+}
+
+/// Shapes the ICE configuration to the local policy.
+pub(crate) fn prepare_ice(
     mut config: InternetIceConfig,
     ice_policy: InternetIceTransportPolicy,
     privacy_guard: &NetworkPolicyGuard,
-) -> Result<(RelaySocket, Vec<RTCIceServer>, InternetIceTransportPolicy), LanError> {
-    privacy_guard
-        .preflight(NetworkUse::Internet)
-        .map_err(|_| LanError::NetworkPolicy)?;
-    let ice_policy = if privacy_guard.relay_only() {
+) -> Result<IcePlan, LanError> {
+    let policy = if privacy_guard.relay_only() {
         config.retain_turn_only();
         InternetIceTransportPolicy::Relay
     } else {
         ice_policy
     };
-    if ice_policy == InternetIceTransportPolicy::Relay && !config.has_supported_udp_turn() {
+    if policy == InternetIceTransportPolicy::Relay && !config.has_supported_udp_turn() {
         return Err(LanError::InvalidIceConfig);
     }
-    let ice_servers = config.validate_and_convert()?;
+    Ok(IcePlan {
+        servers: config.validate_and_convert()?,
+        policy,
+    })
+}
+
+/// Opens the relay WebSocket for either role. The socket the system picked is
+/// checked against the policy before any signaling message is exchanged.
+pub(crate) async fn open_relay_socket(
+    url: &str,
+    privacy_guard: &NetworkPolicyGuard,
+) -> Result<RelaySocket, LanError> {
+    privacy_guard
+        .preflight(NetworkUse::Internet)
+        .map_err(|_| LanError::NetworkPolicy)?;
     privacy_guard
         .ensure_current()
         .map_err(|_| LanError::NetworkPolicy)?;
     let operation = timeout(
         RELAY_CONNECT_TIMEOUT,
-        crate::outbound::websocket(&url, websocket_config(), privacy_guard),
+        crate::outbound::websocket(url, websocket_config(), privacy_guard),
     );
     let connected = tokio::select! {
         result = operation => result.map_err(|_| LanError::Timeout)??,
@@ -868,7 +866,7 @@ async fn open_relay_socket(
     privacy_guard
         .ensure_internet_source(local_address)
         .map_err(|_| LanError::NetworkPolicy)?;
-    Ok((connected, ice_servers, ice_policy))
+    Ok(connected)
 }
 
 fn websocket_config() -> WebSocketConfig {
@@ -951,17 +949,10 @@ struct ResumeNotice<'a> {
     session: &'a str,
 }
 
-async fn receive_ready<S>(websocket: &mut WebSocketStream<S>) -> Result<(), LanError>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let payload = receive_text(websocket, MAX_CONTROL_MESSAGE).await?;
-    let ready: ReadyMessage =
-        serde_json::from_str(&payload).map_err(|_| LanError::InvalidSignaling)?;
-    if ready.v != 1 || ready.kind != "ready" {
-        return Err(LanError::InvalidSignaling);
-    }
-    Ok(())
+pub(crate) fn is_ready_message(payload: &str) -> bool {
+    payload.len() <= MAX_CONTROL_MESSAGE
+        && serde_json::from_str::<ReadyMessage>(payload)
+            .is_ok_and(|ready| ready.v == 1 && ready.kind == "ready")
 }
 
 async fn receive_request<S>(websocket: &mut WebSocketStream<S>) -> Result<[u8; 32], LanError>
