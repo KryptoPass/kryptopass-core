@@ -16,6 +16,8 @@ async-io = "2"
 blocking = "1"
 event-listener = "5"
 futures-lite = "2"
+kryptopass-generator = { package = "kp-generator", path = "../kp-generator" }
+kryptopass-generator-catalog = { package = "kp-generator-catalog", path = "../kp-generator-catalog" }
 kp-process = { path = "../kp-process" }
 kp-sites = { path = "../kp-sites" }
 # The zvariant dict derives expand to serde code.

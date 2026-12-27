@@ -11,6 +11,7 @@
 
 mod caller;
 mod fill;
+mod generator;
 mod items;
 mod policy;
 mod save;
@@ -25,6 +26,7 @@ use zeroize::Zeroizing;
 pub use fill::{
     FieldPlace, FillAccount, FillChoice, FillField, FillNotice, FillQuestion, FillValues,
 };
+pub use generator::{GeneratorAnalysis, GeneratorOptions, GeneratorProfile};
 pub use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 pub use save::{KnownLogin, SaveAnswer, SaveQuestion, TypedLogin};
 
@@ -682,6 +684,7 @@ impl Service {
                     shared: shared.clone(),
                 },
             )?
+            .serve_at(OBJECT_PATH, generator::Generator)?
             // zbus lets any program take the name by default: it would receive
             // the logins browsers offer to save.
             .allow_name_replacements(false)

@@ -1911,6 +1911,8 @@ dependencies = [
  "blocking",
  "event-listener",
  "futures-lite",
+ "kp-generator",
+ "kp-generator-catalog",
  "kp-process",
  "kp-sites",
  "serde",

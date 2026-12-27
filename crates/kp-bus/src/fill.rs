@@ -835,7 +835,7 @@ impl Shared {
 
 /// Writes from another thread: a value may be larger than the pipe, and the
 /// reader only starts once it has the answer.
-fn pipe(bytes: Zeroizing<Vec<u8>>) -> Result<OwnedFd, Error> {
+pub(crate) fn pipe(bytes: Zeroizing<Vec<u8>>) -> Result<OwnedFd, Error> {
     let (mut writer, reader) =
         std::os::unix::net::UnixStream::pair().map_err(|_| Error::Busy("pipe".into()))?;
     blocking::unblock(move || {
