@@ -7,7 +7,7 @@ use kryptopass_core::vault::ItemMeta;
 use kryptopass_core::{SecretId, SensitiveText};
 use kryptopass_sites::Closeness;
 
-use crate::{bus_vault, opened_logins};
+use crate::{bus_vault, opened_logins, summaries};
 
 /// Only accounts of that same address count, except to notice that the login is
 /// already saved under another host of its owner.
@@ -79,6 +79,7 @@ fn same_user(
 ) -> Result<Vec<(Candidate, Closeness)>, VaultError> {
     let items = vault.list_items().map_err(|_| VaultError::Unavailable)?;
     let logins = kryptopass_app::candidates(vault).map_err(|_| VaultError::Unavailable)?;
+    summaries::complete(vault, bus_vault::logins_of(&items, &logins));
     let near: Vec<(&ItemMeta, &Candidate)> = logins
         .iter()
         .filter_map(|found| Some((items.iter().find(|meta| meta.id == found.id)?, found)))

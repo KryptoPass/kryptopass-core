@@ -28,7 +28,7 @@ pub fn summary_of(vault: &AppVault, meta: &ItemMeta) -> Result<Summary, AppError
     Ok(summary)
 }
 
-fn summarize(content: &ItemContent, template: &Template) -> Summary {
+pub(crate) fn summarize(content: &ItemContent, template: &Template) -> Summary {
     let mut summary = Summary::default();
     if login::is_fillable(template) {
         summary.user = login::username(content, template).map(|text| text.as_str().to_owned());

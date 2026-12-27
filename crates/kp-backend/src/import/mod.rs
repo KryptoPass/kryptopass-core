@@ -33,7 +33,10 @@ pub fn review_export(path: &Path, importer_id: &str) -> Result<PreparedImport> {
 /// Adds the reviewed batch to the active vault, at its root.
 pub fn receive_import(batch: ImportBatch, recipients: RecipientSet) -> Result<ImportReceipt> {
     let mut session = crate::vault_access::open_session()?;
-    Ok(session
-        .vault_mut()
-        .import(batch, Recipients::Explicit(recipients), None)?)
+    Ok(kryptopass_app::store_import(
+        session.vault_mut(),
+        batch,
+        Recipients::Explicit(recipients),
+        None,
+    )?)
 }

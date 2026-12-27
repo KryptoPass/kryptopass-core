@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use kryptopass_app::{
     KeyringTrust, VaultSession, candidates, catalog_records, certify_device, credentials,
-    prepare_import, qr_payload, revoke_device, summary_of,
+    prepare_import, qr_payload, revoke_device, store_import, summary_of,
 };
 use kryptopass_core::vault::{
-    Change, FolderContents, FolderEdit, IconChoice, IndexedFolder, ItemEdit, NewFolder, NewItem,
-    OpenedFolder, Recipients, SealedRecord, TemplateRegistry, VaultError,
+    Change, FolderContents, FolderEdit, IconChoice, ImportBatch, ImportItem, IndexedFolder,
+    ItemEdit, NewFolder, NewItem, OpenedFolder, Recipients, SealedRecord, TemplateRegistry,
+    VaultError,
 };
 use kryptopass_core::{
     DiffTarget, EntryIcon, EntryIconAsset, FieldValue, FolderAppearance, FolderId, ItemContent,
@@ -1480,6 +1481,42 @@ fn an_imported_login_without_a_current_password_keeps_everything_else() {
             values.contains(&(expected.0.to_owned(), expected.1)),
             "missing {expected:?}"
         );
+    }
+}
+
+#[test]
+fn an_import_leaves_nothing_to_open_for_the_list() {
+    let device = Device::new();
+    let mut session = device.session();
+    let login = |user: &str, previous: Vec<ItemContent>| ImportItem {
+        folder: None,
+        title: "Correo".into(),
+        content: device.content(
+            "login",
+            &[
+                ("username", user),
+                ("password", "uno"),
+                ("urls", " https://mail.example.org/in?token=secreto "),
+            ],
+        ),
+        previous_contents: previous,
+        favorite: false,
+        trashed: false,
+        written_millis: None,
+    };
+    let old = device.content("login", &[("username", "antes"), ("password", "cero")]);
+    let batch = ImportBatch {
+        folders: Vec::new(),
+        items: vec![login("ada", Vec::new()), login("bea", vec![old])],
+    };
+    let recipients = Recipients::Explicit(device.recipients());
+    let receipt = store_import(session.vault_mut(), batch, recipients, None).unwrap();
+    for (id, user) in receipt.items.iter().zip(["ada", "bea"]) {
+        let meta = session.vault().item_meta(*id).unwrap();
+        let kept = session.vault().summary(meta.head).unwrap();
+        assert_eq!(kept.user.as_deref(), Some(user));
+        assert_eq!(kept.domains, ["mail.example.org"]);
+        assert!(kept.password && !kept.totp);
     }
 }
 

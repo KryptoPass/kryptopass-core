@@ -21,6 +21,7 @@ use crate::infrastructure::entry_icons;
 use crate::opened_logins::{self, OpenedLogin};
 use crate::saved_logins;
 use crate::search::{self, SearchScope};
+use crate::summaries;
 use crate::vault_access;
 
 #[derive(Default)]
@@ -43,6 +44,16 @@ fn listed(vault: &AppVault) -> Result<Vec<ItemMeta>, VaultError> {
         .into_iter()
         .filter(|meta| !meta.state.trashed)
         .collect())
+}
+
+/// Those of `items` that are logins.
+pub(crate) fn logins_of<'a>(
+    items: &'a [ItemMeta],
+    logins: &'a [Candidate],
+) -> impl Iterator<Item = &'a ItemMeta> {
+    items
+        .iter()
+        .filter(|meta| logins.iter().any(|login| login.id == meta.id))
 }
 
 fn folder_paths(vault: &AppVault) -> HashMap<FolderId, String> {
@@ -264,6 +275,7 @@ impl kryptopass_bus::Vault for BusVault {
         let items = listed(&vault)?;
         let folders = folder_paths(&vault);
         let logins = kryptopass_app::candidates(&vault).map_err(|_| VaultError::Unavailable)?;
+        summaries::complete(&vault, logins_of(&items, &logins));
         let near: Vec<(&ItemMeta, &Candidate)> = logins
             .iter()
             .filter_map(|login| Some((items.iter().find(|meta| meta.id == login.id)?, login)))

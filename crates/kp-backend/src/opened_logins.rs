@@ -6,17 +6,13 @@
 //! changes, so an entry is never out of date. Locking wipes them.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use kryptopass_app::{AppVault, Candidate};
 use kryptopass_core::SensitiveText;
 use kryptopass_core::vault::{ItemMeta, VersionId};
 
-use crate::{search, vault_access};
-
-/// GnuPG processes at once.
-const WORKERS: usize = 4;
+use crate::{parallel, search};
 
 pub(crate) struct OpenedLogin {
     pub(crate) username: Option<SensitiveText>,
@@ -32,6 +28,8 @@ struct Opened {
 }
 
 static OPENED: LazyLock<Mutex<Opened>> = LazyLock::new(Mutex::default);
+/// Held while opening. Taken before `OPENED`.
+static ROUND: Mutex<()> = Mutex::new(());
 
 fn opened() -> MutexGuard<'static, Opened> {
     OPENED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -49,14 +47,21 @@ pub(crate) fn open_all(
     vault: &AppVault,
     logins: &[(&ItemMeta, &Candidate)],
 ) -> Vec<Option<Arc<OpenedLogin>>> {
-    let (session, mut found): (u64, Vec<Option<Arc<OpenedLogin>>>) = {
+    let known = || {
         let opened = opened();
-        let known = logins
+        let found: Vec<Option<Arc<OpenedLogin>>> = logins
             .iter()
             .map(|(meta, _)| opened.logins.get(&meta.head).cloned())
             .collect();
-        (opened.session, known)
+        (opened.session, found)
     };
+    let (_, found) = known();
+    if found.iter().all(Option::is_some) {
+        return found;
+    }
+    // Asked again meanwhile, the second one uses what the first opens.
+    let _round = ROUND.lock().unwrap_or_else(PoisonError::into_inner);
+    let (session, mut found) = known();
     let missing: Vec<usize> = (0..logins.len())
         .filter(|at| found[*at].is_none())
         .collect();
@@ -64,33 +69,9 @@ pub(crate) fn open_all(
         found[only] = open(vault, logins[only], session);
         return found;
     }
-    let next = AtomicUsize::new(0);
-    let results = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..WORKERS.min(missing.len()))
-            .map(|_| {
-                scope.spawn(|| {
-                    // A connection belongs to one thread.
-                    let vault = vault_access::open_background()
-                        .inspect_err(|error| {
-                            tracing::warn!(phase = "fill", %error, "vault not available");
-                        })
-                        .ok()?;
-                    let mut done = Vec::new();
-                    while let Some(at) = missing.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        done.push((*at, open(&vault, logins[*at], session)));
-                    }
-                    Some(done)
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .filter_map(|worker| worker.join().ok().flatten())
-            .flatten()
-            .collect::<Vec<_>>()
-    });
-    for (at, login) in results {
-        found[at] = login;
+    let results = parallel::each(&missing, |vault, at| open(vault, logins[*at], session));
+    for (at, login) in missing.into_iter().zip(results) {
+        found[at] = login.flatten();
     }
     found
 }
