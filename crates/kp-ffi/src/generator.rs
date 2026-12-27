@@ -209,6 +209,7 @@ pub fn analyze_generator(request: GeneratorRequest) -> Result<GeneratorAnalysis,
         without: request.without.into_iter().map(Into::into).collect(),
         excluded: request.excluded,
         address: request.address,
+        rules: None,
     };
     let analysis = request
         .analyze(catalog::Profiles::built_in(), catalog::Sites::built_in())

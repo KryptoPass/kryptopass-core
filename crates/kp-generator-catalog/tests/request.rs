@@ -4,8 +4,9 @@
 
 use std::num::NonZeroU32;
 
+use kryptopass_generator::apple::parse_rules;
 use kryptopass_generator::rand_core::SeedableRng;
-use kryptopass_generator::{AnalysisResult, CharacterClass, PlanSize, generate};
+use kryptopass_generator::{AnalysisResult, CharacterClass, PlanSize, Strength, generate};
 use kryptopass_generator_catalog::{Analysis, Profiles, Request, Sites, UnknownProfile};
 use rand_chacha::ChaCha20Rng;
 
@@ -129,6 +130,58 @@ fn the_page_can_be_a_saved_address_or_a_host() {
     for address in ["", "example.org", "not an address", "https://"] {
         assert_eq!(site(address), None, "{address}");
     }
+}
+
+fn declared(profile: &str, address: &str, rules: &str) -> Request {
+    Request {
+        address: Some(address.to_owned()),
+        rules: Some(parse_rules(rules).unwrap()),
+        ..request(profile)
+    }
+}
+
+#[test]
+fn the_page_can_declare_its_rules_but_the_catalog_wins() {
+    let size = |address: &str| {
+        let request = declared("password", address, "minlength: 40; maxlength: 40;");
+        match analyze(&request).result {
+            AnalysisResult::Ready(plan)
+            | AnalysisResult::Degraded {
+                alternative: plan, ..
+            } => plan.size(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(size("example.org"), PlanSize::Characters(40));
+    assert_ne!(size("hertz.com"), PlanSize::Characters(40));
+}
+
+#[test]
+fn a_page_that_only_takes_a_short_password_has_to_be_accepted() {
+    let request = declared("password", "example.org", "maxlength: 4;");
+    let AnalysisResult::Degraded {
+        alternative,
+        reasons,
+        ..
+    } = analyze(&request).result
+    else {
+        panic!("offered as if it were what the profile asks for");
+    };
+    assert_eq!(alternative.size(), PlanSize::Characters(4));
+    assert_eq!(alternative.strength(), Some(Strength::Weak));
+    assert_eq!(reasons[0].kind.code(), "length-range");
+}
+
+/// What a browser knows from `maxlength` says nothing about the letters.
+#[test]
+fn a_page_that_only_declares_lengths_can_allow_every_letter() {
+    let rules = "minlength: 8; maxlength: 64; allowed: unicode;";
+    assert!(
+        samples(&declared("es/password", "example.org", rules))
+            .concat()
+            .contains('ñ')
+    );
+    samples(&declared("es/passphrase", "example.org", rules));
 }
 
 #[test]

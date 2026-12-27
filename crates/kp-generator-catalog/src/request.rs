@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use kryptopass_generator::{AnalysisResult, CharacterClass, ComputeBudget, analyze};
+use kryptopass_generator::{AnalysisResult, CharacterClass, ComputeBudget, SitePolicy, analyze};
 use thiserror::Error;
 
 use crate::profiles::Profiles;
@@ -21,6 +21,9 @@ pub struct Request {
     pub excluded: String,
     /// Address or host of the page. Without rules for it, nothing changes.
     pub address: Option<String>,
+    /// What the page itself declares. Those of the catalog win, because it is
+    /// there to correct pages that declare theirs wrong.
+    pub rules: Option<SitePolicy>,
 }
 
 /// What can be generated for a [`Request`].
@@ -57,7 +60,10 @@ impl Request {
             .address
             .as_deref()
             .and_then(|address| sites.find_address(address));
-        let policy = site.as_ref().map(|site| &site.policy);
+        let policy = site
+            .as_ref()
+            .map(|site| &site.policy)
+            .or(self.rules.as_ref());
         Ok(Analysis {
             result: analyze(&profile, policy, &ComputeBudget::default()),
             site: site.map(|site| site.domain),
