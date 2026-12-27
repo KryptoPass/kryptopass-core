@@ -1,6 +1,7 @@
 //! Passphrases: words from one or more lists, told apart by a separator.
 
 mod dictionary;
+mod fit;
 
 use std::collections::{BTreeMap, BTreeSet};
 

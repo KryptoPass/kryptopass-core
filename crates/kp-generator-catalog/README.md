@@ -30,6 +30,8 @@ signs change:
   row.
 
 Passphrases have six words with their first letter in uppercase and a digit.
+Where a site refuses their accents or the hyphen between them, they are written
+without accents, with another symbol or, if it takes none, with a digit.
 They exist for the languages with a BIP-0039 list in `kp-generator`.
 
 To add a language, add its directory.

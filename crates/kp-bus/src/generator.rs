@@ -18,9 +18,9 @@ use crate::fill::pipe;
 use crate::{Error, Shared};
 
 const MAX_ADDRESS_BYTES: usize = 2048;
-const MAX_EXCLUDED_CHARS: usize = 256;
+pub(crate) const MAX_EXCLUDED_CHARS: usize = 256;
 /// The longest in the catalog has 204.
-const MAX_RULES_BYTES: usize = 1024;
+pub(crate) const MAX_RULES_BYTES: usize = 1024;
 /// Without a choice of the user: any website accepts its letters.
 const DEFAULT_PROFILE: &str = "password";
 
@@ -234,13 +234,10 @@ fn request(profile: String, options: GeneratorOptions) -> Result<Request, Error>
         }
         rules => Some(parse_rules(rules).map_err(|_| Error::InvalidArgument("rules".into()))?),
     };
-    let without = options.without.iter().map(|class| match class.as_str() {
-        "lowercase" => Ok(CharacterClass::Lowercase),
-        "uppercase" => Ok(CharacterClass::Uppercase),
-        "digits" => Ok(CharacterClass::Digits),
-        "symbols" => Ok(CharacterClass::Symbols),
-        _ => Err(Error::InvalidArgument("without".into())),
-    });
+    let without = options
+        .without
+        .iter()
+        .map(|class| class_named(class).ok_or_else(|| Error::InvalidArgument("without".into())));
     Ok(Request {
         profile,
         size: NonZeroU32::new(options.size),
@@ -248,5 +245,16 @@ fn request(profile: String, options: GeneratorOptions) -> Result<Request, Error>
         excluded: options.excluded,
         address: Some(options.address).filter(|address| !address.is_empty()),
         rules,
+        own_letters: false,
     })
+}
+
+pub(crate) fn class_named(name: &str) -> Option<CharacterClass> {
+    match name {
+        "lowercase" => Some(CharacterClass::Lowercase),
+        "uppercase" => Some(CharacterClass::Uppercase),
+        "digits" => Some(CharacterClass::Digits),
+        "symbols" => Some(CharacterClass::Symbols),
+        _ => None,
+    }
 }

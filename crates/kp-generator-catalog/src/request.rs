@@ -24,6 +24,8 @@ pub struct Request {
     /// What the page itself declares. Those of the catalog win, because it is
     /// there to correct pages that declare theirs wrong.
     pub rules: Option<SitePolicy>,
+    /// The letters of the profile go in even if the rules leave them out.
+    pub own_letters: bool,
 }
 
 /// What can be generated for a [`Request`].
@@ -47,9 +49,6 @@ impl Request {
     ) -> Result<Analysis<'a>, UnknownProfile> {
         let entry = profiles.get(&self.profile).ok_or(UnknownProfile)?;
         let mut profile = entry.profile().clone();
-        if let Some(size) = self.size {
-            profile = profile.with_size(size);
-        }
         for class in &self.without {
             profile = profile.without(*class);
         }
@@ -64,6 +63,16 @@ impl Request {
             .as_ref()
             .map(|site| &site.policy)
             .or(self.rules.as_ref());
+        let wider = policy
+            .filter(|_| self.own_letters)
+            .map(|policy| entry.with_letters(policy.clone()));
+        let policy = wider.as_ref().or(policy);
+        if let Some(policy) = policy {
+            profile = profile.fitting(policy);
+        }
+        if let Some(size) = self.size {
+            profile = profile.with_size(size);
+        }
         Ok(Analysis {
             result: analyze(&profile, policy, &ComputeBudget::default()),
             site: site.map(|site| site.domain),

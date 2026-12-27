@@ -80,6 +80,19 @@ impl Profile {
         self.kind
     }
 
+    /// The letters that are not English, empty for a passphrase.
+    #[must_use]
+    pub fn other_letters(&self) -> String {
+        match &self.rules {
+            Rules::Characters(rules) => rules
+                .characters
+                .iter()
+                .filter(|character| !character.is_ascii() && character.is_alphabetic())
+                .collect(),
+            Rules::Passphrase(_) => String::new(),
+        }
+    }
+
     #[must_use]
     pub fn goal(&self) -> Goal {
         match &self.rules {

@@ -30,6 +30,7 @@
 
 mod address;
 mod files;
+mod letters;
 mod profiles;
 mod request;
 mod sites;

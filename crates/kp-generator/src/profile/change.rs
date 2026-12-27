@@ -7,6 +7,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{CharacterGoal, Profile, Rules};
 use crate::charset::CharSet;
+use crate::site::{SitePolicy, SiteRules};
 
 /// Characters by what they are, in any alphabet. Those without case, such as
 /// kana, are in none.
@@ -60,6 +61,17 @@ impl Profile {
     #[must_use]
     pub fn excluding(self, characters: &str) -> Self {
         self.leaving_out(&characters.nfc().collect())
+    }
+
+    /// The same profile for the pages of a site. Passphrases use only the words
+    /// that it takes, and another separator if it refuses theirs. Passwords stay
+    /// as they are: the analysis already chooses their characters.
+    #[must_use]
+    pub fn fitting(mut self, policy: &SitePolicy) -> Self {
+        if let Rules::Passphrase(rules) = &mut self.rules {
+            *rules = rules.fitted(&SiteRules::from(policy));
+        }
+        self
     }
 
     fn leaving_out(mut self, characters: &CharSet) -> Self {
