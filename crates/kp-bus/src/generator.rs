@@ -3,22 +3,30 @@
 //! Nothing here comes from the vault, so it also works while it is locked.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
+use kryptopass_generator::apple::parse_rules;
 use kryptopass_generator::rand_core::OsRng;
 use kryptopass_generator::{
-    AnalysisResult, CharacterClass, Conflict, Plan, PlanSize, ProfileKind, generate,
+    AnalysisResult, CharacterClass, Conflict, Plan, PlanSize, ProfileKind, Strength, generate,
 };
 use kryptopass_generator_catalog::{Analysis, ProfileEntry, Profiles, Request, Sites};
 use zbus::zvariant::{DeserializeDict, OwnedFd, SerializeDict, Type, as_value};
 use zeroize::Zeroizing;
 
-use crate::Error;
 use crate::fill::pipe;
+use crate::{Error, Shared};
 
 const MAX_ADDRESS_BYTES: usize = 2048;
 const MAX_EXCLUDED_CHARS: usize = 256;
+/// The longest in the catalog has 204.
+const MAX_RULES_BYTES: usize = 1024;
+/// Without a choice of the user: any website accepts its letters.
+const DEFAULT_PROFILE: &str = "password";
 
-pub(crate) struct Generator;
+pub(crate) struct Generator {
+    pub(crate) shared: Arc<Shared>,
+}
 
 #[zbus::interface(name = "org.kryptopass.Vault.Generator")]
 impl Generator {
@@ -30,13 +38,16 @@ impl Generator {
             .collect()
     }
 
-    /// Level 0. What `Generate` would do with the same arguments.
+    /// Level 0. What `Generate` would do with the same arguments. Without a
+    /// profile, the one for passwords the user chose last.
     async fn analyze(
         &self,
         profile: String,
         options: GeneratorOptions,
     ) -> Result<GeneratorAnalysis, Error> {
-        Ok((&analyze(profile, options).await?).into())
+        let profile = self.profile(profile);
+        let analysis = analyze(profile.clone(), options).await?;
+        Ok(GeneratorAnalysis::new(profile, &analysis))
     }
 
     /// Level 0. The value comes through a pipe, never inside the message.
@@ -44,7 +55,7 @@ impl Generator {
     /// `ready`, or `reduced` and the caller accepts it.
     async fn generate(&self, profile: String, options: GeneratorOptions) -> Result<OwnedFd, Error> {
         let accept_reduced = options.accept_reduced;
-        let analysis = analyze(profile, options).await?;
+        let analysis = analyze(self.profile(profile), options).await?;
         let plan = match &analysis.result {
             AnalysisResult::Ready(plan) => plan,
             AnalysisResult::Degraded { alternative, .. } if accept_reduced => alternative,
@@ -56,6 +67,21 @@ impl Generator {
         })?;
         let bytes = Zeroizing::new(secret.as_str().as_bytes().to_vec());
         Ok(pipe(bytes)?.into())
+    }
+}
+
+impl Generator {
+    /// The one asked for, or the user's.
+    fn profile(&self, asked: String) -> String {
+        if !asked.is_empty() {
+            return asked;
+        }
+        let chosen = self.shared.host.password_profile();
+        if Profiles::built_in().get(&chosen).is_some() {
+            chosen
+        } else {
+            DEFAULT_PROFILE.to_owned()
+        }
     }
 }
 
@@ -77,6 +103,10 @@ pub struct GeneratorOptions {
     /// Address or host of the page, to follow its rules if they are known.
     #[serde(with = "as_value")]
     pub address: String,
+    /// What the page declares, as in its `passwordrules` attribute. Those
+    /// known for `address` win.
+    #[serde(with = "as_value")]
+    pub rules: String,
     /// `Generate`: the user accepts something else than the profile asks for.
     #[serde(with = "as_value")]
     pub accept_reduced: bool,
@@ -99,6 +129,8 @@ pub struct GeneratorProfile {
 #[derive(Debug, Clone, Default, PartialEq, SerializeDict, DeserializeDict, Type)]
 #[zvariant(signature = "dict")]
 pub struct GeneratorAnalysis {
+    /// Id of the profile used.
+    pub profile: String,
     /// `ready` | `reduced`: the page only allows something else, almost always
     /// weaker | `impossible` | `too-complex`: it was not worked out.
     pub outcome: String,
@@ -106,6 +138,9 @@ pub struct GeneratorAnalysis {
     pub size: u32,
     /// Bits of entropy; 0 without a value.
     pub entropy: f64,
+    /// `weak` | `fair` | `strong` | `very-strong`; empty for a PIN or without
+    /// a value.
+    pub strength: String,
     /// Domain whose rules were followed; empty if none are known.
     pub site: String,
     /// Codes of the rules in the way, for `reduced` and `impossible`.
@@ -128,8 +163,8 @@ impl From<&ProfileEntry> for GeneratorProfile {
     }
 }
 
-impl From<&Analysis<'_>> for GeneratorAnalysis {
-    fn from(analysis: &Analysis<'_>) -> Self {
+impl GeneratorAnalysis {
+    fn new(profile: String, analysis: &Analysis<'_>) -> Self {
         let (plan, conflicts): (Option<&Plan>, &[Conflict]) = match &analysis.result {
             AnalysisResult::Ready(plan) => (Some(plan), &[]),
             AnalysisResult::Degraded {
@@ -141,11 +176,16 @@ impl From<&Analysis<'_>> for GeneratorAnalysis {
             AnalysisResult::BudgetExceeded(_) => (None, &[]),
         };
         Self {
+            profile,
             outcome: outcome(&analysis.result).to_owned(),
             size: plan.map_or(0, |plan| match plan.size() {
                 PlanSize::Characters(size) | PlanSize::Words(size) => size,
             }),
             entropy: plan.map_or(0.0, Plan::entropy_bits),
+            strength: plan
+                .and_then(Plan::strength)
+                .map_or("", strength)
+                .to_owned(),
             site: analysis.site.unwrap_or_default().to_owned(),
             reasons: conflicts
                 .iter()
@@ -164,6 +204,15 @@ fn outcome(result: &AnalysisResult) -> &'static str {
     }
 }
 
+fn strength(strength: Strength) -> &'static str {
+    match strength {
+        Strength::Weak => "weak",
+        Strength::Fair => "fair",
+        Strength::Strong => "strong",
+        Strength::VeryStrong => "very-strong",
+    }
+}
+
 async fn analyze(profile: String, options: GeneratorOptions) -> Result<Analysis<'static>, Error> {
     let request = request(profile, options)?;
     blocking::unblock(move || request.analyze(Profiles::built_in(), Sites::built_in()))
@@ -178,6 +227,13 @@ fn request(profile: String, options: GeneratorOptions) -> Result<Request, Error>
     if options.address.len() > MAX_ADDRESS_BYTES {
         return Err(Error::InvalidArgument("address".into()));
     }
+    let rules = match options.rules.as_str() {
+        "" => None,
+        rules if rules.len() > MAX_RULES_BYTES => {
+            return Err(Error::InvalidArgument("rules".into()));
+        }
+        rules => Some(parse_rules(rules).map_err(|_| Error::InvalidArgument("rules".into()))?),
+    };
     let without = options.without.iter().map(|class| match class.as_str() {
         "lowercase" => Ok(CharacterClass::Lowercase),
         "uppercase" => Ok(CharacterClass::Uppercase),
@@ -191,5 +247,6 @@ fn request(profile: String, options: GeneratorOptions) -> Result<Request, Error>
         without: without.collect::<Result<_, _>>()?,
         excluded: options.excluded,
         address: Some(options.address).filter(|address| !address.is_empty()),
+        rules,
     })
 }

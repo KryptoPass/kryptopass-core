@@ -126,6 +126,9 @@ pub trait Host: Send + Sync + 'static {
     /// Seconds until the owner clears a copied value; 0 if it does not.
     /// Called from the bus thread.
     fn clipboard_seconds(&self) -> u32;
+    /// Id of the profile for passwords the user chose last; empty if none.
+    /// Called from the bus thread.
+    fn password_profile(&self) -> String;
     /// Asks the user which account to fill, `None` if they dismiss the
     /// question. Without accounts they can still look for one of another site.
     /// Blocks until then; called on a blocking thread.
@@ -684,7 +687,12 @@ impl Service {
                     shared: shared.clone(),
                 },
             )?
-            .serve_at(OBJECT_PATH, generator::Generator)?
+            .serve_at(
+                OBJECT_PATH,
+                generator::Generator {
+                    shared: shared.clone(),
+                },
+            )?
             // zbus lets any program take the name by default: it would receive
             // the logins browsers offer to save.
             .allow_name_replacements(false)
