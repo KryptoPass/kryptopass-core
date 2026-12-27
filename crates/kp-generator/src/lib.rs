@@ -1,51 +1,71 @@
-//! Secret generators: passwords and PINs.
+//! Generates passwords, passphrases and PINs whose entropy is counted, not
+//! estimated.
 //!
-//! What a generator offers (length range, character classes and their
-//! defaults) comes from the generators a template library declares; this
-//! crate turns those settings into a value. It knows nothing about vaults or
-//! items, so the editor, the browser extension and any other client can use
-//! it alone.
+//! 1. [`parse_profile`] reads what a person wants from a TOML file.
+//! 2. [`analyze`] combines it with the rules of a site and counts exactly how
+//!    many secrets follow both.
+//! 3. [`generate`] draws one of them, all equally likely.
+//! 4. [`inspect`] describes any text, generated or typed.
+//!
+//! It knows nothing about vaults, items or domains, and its errors and
+//! conflicts are types for the apps to translate.
+//!
+//! ```
+//! use kryptopass_generator::{AnalysisResult, ComputeBudget, PlanSize, SitePolicy};
+//! use kryptopass_generator::{analyze, generate, parse_profile};
+//! # use rand_chacha::ChaCha20Rng;
+//! # use kryptopass_generator::rand_core::SeedableRng;
+//! # let mut rng = ChaCha20Rng::seed_from_u64(0);
+//!
+//! let profile = parse_profile(
+//!     r#"
+//!     version = "0.1.0"
+//!     type = "password"
+//!
+//!     [requirements]
+//!     entropy = 80
+//!     "#,
+//! )?;
+//! let site = SitePolicy {
+//!     max_length: Some(12),
+//!     ..SitePolicy::default()
+//! };
+//! // Twelve characters are not enough, so someone has to accept fewer bits.
+//! let AnalysisResult::Degraded { alternative, .. } =
+//!     analyze(&profile, Some(&site), &ComputeBudget::default())
+//! else {
+//!     panic!("80 bits need 13 characters");
+//! };
+//! assert_eq!(alternative.size(), PlanSize::Characters(12));
+//! // `rng` is the generator of the operating system in an app.
+//! let secret = generate(&alternative, &mut rng)?;
+//! assert_eq!(secret.as_str().chars().count(), 12);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 #![forbid(unsafe_code)]
 
-mod random;
-mod settings;
+mod alphabet;
+mod analyze;
+pub mod apple;
+mod budget;
+mod charset;
+mod count;
+mod generate;
+mod inspect;
+#[cfg(test)]
+mod oracle;
+mod passphrase;
+mod plan;
+mod problem;
+mod profile;
+mod site;
 
-pub use settings::{GeneratorError, Settings};
-
-use kryptopass_secure_memory::{SensitiveBytes, SensitiveText};
-
-use random::RandomWords;
-
-/// Generates a value with at least one character of every enabled class.
-///
-/// Each draw uses rejection sampling, so mapping random words onto the
-/// alphabets adds no modulo bias; a final shuffle hides where the guaranteed
-/// characters went. The result is zeroized on drop.
-pub fn generate(settings: &Settings) -> Result<SensitiveText, GeneratorError> {
-    let classes = settings.alphabets()?;
-    let length = settings.length();
-    if length < classes.len() {
-        return Err(GeneratorError::TooShort);
-    }
-    let alphabet: Vec<u8> = classes.iter().flatten().copied().collect();
-    let mut random = RandomWords::new()?;
-    let mut output = SensitiveBytes::with_capacity(length);
-    output.resize(length, 0);
-
-    let mut written = 0;
-    for class in &classes {
-        output.as_mut_slice()[written] = class[random.index(class.len())?];
-        written += 1;
-    }
-    while written < length {
-        output.as_mut_slice()[written] = alphabet[random.index(alphabet.len())?];
-        written += 1;
-    }
-    for index in (1..output.len()).rev() {
-        let swap = random.index(index + 1)?;
-        output.as_mut_slice().swap(index, swap);
-    }
-    // Every alphabet is ASCII, so this cannot fail.
-    SensitiveText::from_utf8(output).map_err(|_| GeneratorError::Randomness)
-}
+pub use analyze::{AnalysisResult, Conflict, ConflictKind, ConflictOrigin, analyze};
+pub use budget::{BudgetLimit, ComputeBudget};
+pub use generate::{GenerateError, GeneratedSecret, generate};
+pub use inspect::{Coverage, TextInspection, inspect};
+pub use plan::{Plan, PlanSize};
+pub use profile::{Goal, ParseError, ParseErrorKind, Profile, ProfileKind, parse_profile};
+pub use rand_core;
+pub use site::{SitePolicy, SiteQuota, SiteViolation};

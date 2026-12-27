@@ -23,3 +23,9 @@ path = ["crates/kp-unicode-data/data/*.txt", "crates/kp-unicode-data/tests/fixtu
 precedence = "override"
 SPDX-FileCopyrightText = ["2015 - present Microsoft Corporation", "2026 KryptoPass contributors"]
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "crates/kp-generator/data/words/*.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "The BIP-0039 authors and word list contributors"
+SPDX-License-Identifier = "MIT"

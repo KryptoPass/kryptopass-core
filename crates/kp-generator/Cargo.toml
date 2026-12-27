@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Secret generators configured by item templates: passwords and PINs"
+description = "Password, passphrase and PIN generator with exact entropy, from TOML profiles and site rules"
 publish = false
 
 [lib]
@@ -12,9 +12,19 @@ name = "kryptopass_generator"
 
 [dependencies]
 kryptopass-secure-memory = { package = "kp-memsec", path = "../kp-memsec" }
-kp-template = { path = "../kp-template" }
-getrandom = "0.4"
+kryptopass-unicode = { package = "kp-unicode", path = "../kp-unicode" }
+# Logarithms that do not depend on the C library of each system.
+libm = "0.2"
+num-bigint = "0.4.8"
+# 0.6 is the last version with `CryptoRngCore`.
+rand_core = { version = "0.6.4", default-features = false }
 thiserror = "2.0"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
+unicode-normalization = "0.1.25"
+zeroize = "1"
+
+[dev-dependencies]
+rand_chacha = { version = "0.3.1", default-features = false }
 
 [lints]
 workspace = true

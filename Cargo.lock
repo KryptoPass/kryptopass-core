@@ -1992,10 +1992,16 @@ dependencies = [
 name = "kp-generator"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "kp-memsec",
- "kp-template",
+ "kp-unicode",
+ "libm",
+ "num-bigint",
+ "rand_chacha",
+ "rand_core 0.6.4",
  "thiserror 2.0.21",
+ "toml 1.2.0+spec-1.1.0",
+ "unicode-normalization",
+ "zeroize",
 ]
 
 [[package]]
