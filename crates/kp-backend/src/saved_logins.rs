@@ -1,13 +1,13 @@
 //! Logins typed in the browser: what the vault already has of them, and
-//! writing the ones the user accepts.
+//! writing the ones the user accepts, typed or generated.
 
-use kryptopass_app::{AppVault, Candidate, Credentials};
-use kryptopass_bus::{KnownLogin, TypedLogin, VaultError};
+use kryptopass_app::{AppError, AppVault, Candidate, Credentials};
+use kryptopass_bus::{KeptPassword, KnownLogin, Page, TypedLogin, VaultError};
 use kryptopass_core::vault::ItemMeta;
 use kryptopass_core::{SecretId, SensitiveText};
 use kryptopass_sites::Closeness;
 
-use crate::{bus_vault, opened_logins, summaries};
+use crate::{bus_vault, kept_passwords, opened_logins, summaries};
 
 /// Only accounts of that same address count, except to notice that the login is
 /// already saved under another host of its owner.
@@ -35,23 +35,15 @@ pub(crate) fn known(vault: &AppVault, login: &TypedLogin) -> Result<KnownLogin, 
     })
 }
 
-pub(crate) fn save(login: &TypedLogin, expected: &KnownLogin) -> Result<(), VaultError> {
+pub(crate) fn save(login: &TypedLogin, expected: &KnownLogin) -> Result<String, VaultError> {
     let mut vault = bus_vault::open()?;
     // The question may have been on screen for a while, and Sync writes too.
     if known(&vault, login)? != *expected {
         tracing::warn!(phase = "save", reason = "vault_changed", "login not saved");
         return Err(VaultError::Unavailable);
     }
-    let password = SensitiveText::from(login.password.as_str().to_owned());
-    let written = match expected {
-        KnownLogin::New => kryptopass_app::new_login(
-            &vault,
-            &login.page.address(),
-            SensitiveText::from(login.user.clone()),
-            password,
-            login.page.origin(),
-        )
-        .and_then(|item| Ok(vault.create_item(item)?)),
+    let id = match expected {
+        KnownLogin::New => create(&mut vault, login)?,
         KnownLogin::Changed { id, revision } => {
             let id = uuid::Uuid::parse_str(id)
                 .map(SecretId)
@@ -61,12 +53,86 @@ pub(crate) fn save(login: &TypedLogin, expected: &KnownLogin) -> Result<(), Vaul
                 title: String::new(),
                 revision: *revision,
             };
-            kryptopass_app::with_password(&vault, &candidate, password)
-                .and_then(|edit| Ok(vault.update_item(edit)?))
+            let password = SensitiveText::from(login.password.as_str().to_owned());
+            done(
+                kryptopass_app::with_password(&vault, &candidate, password)
+                    .and_then(|edit| Ok(vault.update_item(edit)?)),
+            )?
         }
         KnownLogin::Saved | KnownLogin::Several => return Err(VaultError::Unavailable),
     };
-    written.map(|_| ()).map_err(|error| {
+    // Typed by hand from the panel of an earlier visit.
+    for kept in kept_passwords::of_page(&login.page).unwrap_or_default() {
+        if kept.password.as_str() == login.password.as_str() {
+            kept_passwords::forget(&kept.id);
+        }
+    }
+    Ok(id)
+}
+
+/// Writes a generated password in the account it is for or, without one, in
+/// that of its user. Returns the account.
+pub(crate) fn settle(kept: &KeptPassword) -> Result<String, VaultError> {
+    let page = Page::parse(&kept.origin).ok_or(VaultError::NotFound)?;
+    if let Some(id) = &kept.item {
+        let mut vault = bus_vault::open()?;
+        let account = kryptopass_app::candidates(&vault)
+            .map_err(|_| VaultError::Unavailable)?
+            .into_iter()
+            .find(|account| account.id.0.to_string() == *id);
+        // Without it, deleted meanwhile, the password still has to go somewhere.
+        if let Some(account) = account {
+            let password = SensitiveText::from(kept.password.as_str().to_owned());
+            return done(
+                kryptopass_app::with_password(&vault, &account, password)
+                    .and_then(|edit| Ok(vault.update_item(edit)?)),
+            );
+        }
+    }
+    let login = TypedLogin {
+        page,
+        user: kept.user.clone(),
+        password: kept.password.clone(),
+    };
+    // An account nobody named could be any of the ones without a user.
+    if login.user.is_empty() {
+        return create(&mut bus_vault::open()?, &login);
+    }
+    let known = known(&bus_vault::open()?, &login)?;
+    match known {
+        // Any of them has it already.
+        KnownLogin::Saved => {
+            let vault = bus_vault::open()?;
+            for (candidate, _) in same_user(&vault, &login)? {
+                if open(&vault, &candidate)?
+                    .password
+                    .is_some_and(|saved| saved.as_str() == login.password.as_str())
+                {
+                    return Ok(candidate.id.0.to_string());
+                }
+            }
+            Err(VaultError::NotFound)
+        }
+        // Nobody can tell which: one of its own, and none is lost.
+        KnownLogin::Several => create(&mut bus_vault::open()?, &login),
+        known => save(&login, &known),
+    }
+}
+
+fn create(vault: &mut AppVault, login: &TypedLogin) -> Result<String, VaultError> {
+    let password = SensitiveText::from(login.password.as_str().to_owned());
+    let item = kryptopass_app::new_login(
+        vault,
+        &login.page.address(),
+        SensitiveText::from(login.user.clone()),
+        password,
+        login.page.origin(),
+    );
+    done(item.and_then(|item| Ok(vault.create_item(item)?)))
+}
+
+fn done(written: Result<ItemMeta, AppError>) -> Result<String, VaultError> {
+    written.map(|meta| meta.id.0.to_string()).map_err(|error| {
         tracing::warn!(phase = "save", code = error.code(), "login not written");
         VaultError::Unavailable
     })

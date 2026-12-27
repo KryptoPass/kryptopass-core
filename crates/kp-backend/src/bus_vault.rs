@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kryptopass_app::{AppVault, Candidate};
 use kryptopass_bus::{
-    FillAccount, FillField, FillValues, ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item, KnownLogin,
-    SearchOptions, TypedLogin, VaultError,
+    FillAccount, FillField, FillValues, ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item,
+    KeptPassword, KnownLogin, SearchOptions, TypedLogin, UserWanted, VaultError,
 };
 use kryptopass_core::vault::ItemMeta;
 use kryptopass_core::{EntryIcon, FolderId, SecretId, SensitiveText};
@@ -18,10 +18,12 @@ use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 use zeroize::Zeroizing;
 
 use crate::infrastructure::entry_icons;
+use crate::kept_passwords;
 use crate::opened_logins::{self, OpenedLogin};
 use crate::saved_logins;
 use crate::search::{self, SearchScope};
 use crate::summaries;
+use crate::usual_users;
 use crate::vault_access;
 
 #[derive(Default)]
@@ -392,7 +394,45 @@ impl kryptopass_bus::Vault for BusVault {
     }
 
     fn save_login(&self, login: &TypedLogin, known: &KnownLogin) -> Result<(), VaultError> {
-        saved_logins::save(login, known)
+        saved_logins::save(login, known).map(|_| ())
+    }
+
+    fn keep_password(&self, kept: &KeptPassword) -> Result<(), VaultError> {
+        kept_passwords::keep(&open()?, kept).map_err(|error| {
+            tracing::warn!(phase = "password", error = %format!("{error:#}"), "password not kept");
+            VaultError::Unavailable
+        })
+    }
+
+    fn usual_users(&self, wanted: UserWanted) -> Result<Vec<String>, VaultError> {
+        let vault = open()?;
+        let items = listed(&vault)?;
+        summaries::complete(&vault, &items);
+        let users = items
+            .iter()
+            .filter_map(|meta| kryptopass_app::summary_of(&vault, meta).ok()?.user.clone())
+            .collect::<Vec<_>>();
+        Ok(usual_users::ranked(users, wanted))
+    }
+
+    fn kept_passwords(&self, page: &Page) -> Result<Vec<KeptPassword>, VaultError> {
+        if !search::is_unlocked() {
+            return Err(VaultError::Locked);
+        }
+        kept_passwords::of_page(page).map_err(|error| {
+            tracing::warn!(phase = "password", error = %format!("{error:#}"), "kept passwords not read");
+            VaultError::Unavailable
+        })
+    }
+
+    fn settle_password(&self, kept: &KeptPassword) -> Result<String, VaultError> {
+        let id = saved_logins::settle(kept)?;
+        kept_passwords::forget(&kept.id);
+        Ok(id)
+    }
+
+    fn forget_password(&self, id: &str) {
+        kept_passwords::forget(id);
     }
 }
 

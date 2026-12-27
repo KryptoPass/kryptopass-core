@@ -23,6 +23,7 @@ use zbus::zvariant::OwnedValue;
 use zeroize::Zeroizing;
 
 use crate::caller::Caller;
+use crate::new_password::KeptPassword;
 use crate::policy::{AllowedFill, record_delivery};
 use crate::shown_user::{Resemblance, ShownUser};
 use crate::{Action, Error, Shared, VaultError};
@@ -64,6 +65,18 @@ pub struct FillQuestion {
     /// The browser that asks.
     pub browser_pid: u32,
     pub place: Option<FieldPlace>,
+    /// Passwords generated for this site that never became an account.
+    pub kept: Vec<KeptAccount>,
+}
+
+/// A password that was given to the page, without knowing whether it took it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptAccount {
+    pub id: String,
+    /// Empty if unknown.
+    pub user: String,
+    /// Unix seconds.
+    pub created: i64,
 }
 
 /// The fields inside the browser's view, in screen pixels. Whoever writes the
@@ -80,7 +93,7 @@ pub struct FieldPlace {
 
 impl FieldPlace {
     /// `None` unless the fields are inside the view.
-    fn read(hints: &HashMap<String, OwnedValue>) -> Option<Self> {
+    pub(crate) fn read(hints: &HashMap<String, OwnedValue>) -> Option<Self> {
         let side = |name: &str| {
             let side = f64::try_from(hints.get(name)?).ok()?;
             side.is_finite().then_some(side)
@@ -138,6 +151,8 @@ pub enum FillChoice {
     Listed(usize),
     /// The UUID of another item of the vault.
     Other(String),
+    /// The id of a [`KeptAccount`]: it becomes an account.
+    Kept(String),
 }
 
 /// Values to write in the page. What the account lacks is `None`.
@@ -295,7 +310,7 @@ impl State {
     }
 
     /// Fails if this is no longer the current turn.
-    fn check_turn(&self, turn: u64) -> Result<(), Error> {
+    pub(crate) fn check_turn(&self, turn: u64) -> Result<(), Error> {
         if self.turn().number == turn {
             Ok(())
         } else {
@@ -339,11 +354,11 @@ impl State {
     }
 }
 
-fn cancelled() -> Error {
+pub(crate) fn cancelled() -> Error {
     Error::Denied("cancelled".into())
 }
 
-fn expired() -> Error {
+pub(crate) fn expired() -> Error {
     Error::NotFound("ticket".into())
 }
 
@@ -359,7 +374,7 @@ struct Asking {
 
 /// The native host that calls and the browser that started it.
 pub(crate) struct Client {
-    caller: Caller,
+    pub(crate) caller: Caller,
     pub(crate) browser: Identity,
 }
 
@@ -657,12 +672,26 @@ impl Fill {
             _ => account.closeness == Some(Closeness::Exact),
         });
         let host = self.shared.host.clone();
+        let kept = {
+            let (vault, page) = (self.shared.vault.clone(), page.clone());
+            blocking::unblock(move || vault.kept_passwords(&page))
+                .await
+                .unwrap_or_default()
+        };
         let question = FillQuestion {
             site: page.address(),
             accounts,
             first_is_likely,
             browser_pid: browser.pid,
             place,
+            kept: kept
+                .iter()
+                .map(|one| KeptAccount {
+                    id: one.id.clone(),
+                    user: one.user.clone(),
+                    created: one.created,
+                })
+                .collect(),
         };
         let asked = Arc::clone(&host);
         let (mut question, chosen) = blocking::unblock(move || {
@@ -673,6 +702,14 @@ impl Fill {
         let id = match chosen {
             Some(FillChoice::Listed(at)) if at < question.accounts.len() => {
                 return Ok(question.accounts.swap_remove(at));
+            }
+            Some(FillChoice::Kept(id)) => {
+                let one = kept
+                    .into_iter()
+                    .find(|one| one.id == id)
+                    .ok_or_else(cancelled)?;
+                self.shared.fill.check_turn(turn)?;
+                return self.adopt(one, page).await;
             }
             Some(FillChoice::Other(id)) => id,
             _ => {
@@ -706,6 +743,23 @@ impl Fill {
             .pop()
             .filter(|_| confirmed)
             .ok_or_else(cancelled)
+    }
+
+    /// Puts a kept password in the vault, to go on as with any account.
+    async fn adopt(&self, one: KeptPassword, page: &Page) -> Result<FillAccount, Error> {
+        let (vault, page) = (self.shared.vault.clone(), page.clone());
+        let account = blocking::unblock(move || {
+            let id = vault.settle_password(&one)?;
+            let accounts = vault.accounts(&page)?;
+            accounts
+                .into_iter()
+                .find(|account| account.id == id)
+                .ok_or(VaultError::NotFound)
+        })
+        .await?;
+        tracing::info!(phase = "fill", "kept password saved");
+        self.shared.dispatch(Action::VaultChanged);
+        Ok(account)
     }
 
     /// Checks everything again and writes the values to a pipe. The flag says

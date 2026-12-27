@@ -169,7 +169,7 @@ pub fn close_index() {
 }
 
 /// The person's keyring, telling the key timer about each decryption.
-fn keyring() -> Keyring {
+pub(crate) fn keyring() -> Keyring {
     Keyring::system().on_secret_use(crate::key_times::used)
 }
 

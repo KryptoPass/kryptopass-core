@@ -112,7 +112,8 @@ pub(crate) struct Save {
 impl Save {
     /// Level 4: offers to save what was typed in `origin`. `password` is a
     /// socket with the text. Returns once it is read; a new offer replaces the
-    /// one on screen.
+    /// one on screen. One from `NewPassword` is saved without asking, and only
+    /// then `user` may be empty.
     async fn offer(
         &self,
         origin: String,
@@ -123,11 +124,20 @@ impl Save {
     ) -> Result<(), Error> {
         let page = read_page(&origin)?;
         let user = user.trim().to_owned();
-        if user.is_empty() || user.len() > MAX_USER_BYTES || user.chars().any(char::is_control) {
+        if user.len() > MAX_USER_BYTES || user.chars().any(char::is_control) {
             return Err(Error::InvalidArgument("user".into()));
         }
         let client = self.shared.browser(connection, &header).await?;
         let password = blocking::unblock(move || read_password(password.into())).await?;
+        if self
+            .shared
+            .takes_new_password(connection, &client.browser, &page, &user, &password)
+        {
+            return Ok(());
+        }
+        if user.is_empty() {
+            return Err(Error::InvalidArgument("user".into()));
+        }
         if self.shared.policy().is_never_saved(page.origin()) {
             tracing::info!(phase = "save", reason = "never", "login not offered");
             return Ok(());

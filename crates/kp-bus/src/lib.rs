@@ -13,6 +13,7 @@ mod caller;
 mod fill;
 mod generator;
 mod items;
+mod new_password;
 mod policy;
 mod save;
 mod shown_user;
@@ -25,9 +26,14 @@ use zeroize::Zeroizing;
 
 pub use fill::{
     FieldPlace, FillAccount, FillChoice, FillField, FillNotice, FillQuestion, FillValues,
+    KeptAccount,
 };
 pub use generator::{GeneratorAnalysis, GeneratorOptions, GeneratorProfile};
 pub use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
+pub use new_password::{
+    KeptPassword, PageRules, PasswordAnswer, PasswordChoices, PasswordNotice, PasswordQuestion,
+    PasswordUse, UserWanted,
+};
 pub use save::{KnownLogin, SaveAnswer, SaveQuestion, TypedLogin};
 
 use zbus::object_server::SignalEmitter;
@@ -149,6 +155,14 @@ pub trait Host: Send + Sync + 'static {
     fn close_save_questions(&self, before: u64);
     /// Tells the user that a login they chose to save was not.
     fn save_failed(&self);
+    /// Shows a password for the user to accept, `None` if they dismiss it.
+    /// Blocks like `choose_account`, and `close_questions` takes it down.
+    fn choose_password(&self, question: &PasswordQuestion) -> Option<PasswordAnswer>;
+    /// Tells the user what was done with a new password. May block.
+    fn password_notice(&self, notice: &PasswordNotice);
+    /// Asks whether the account or the change went well, to save its password:
+    /// `false` to forget it, `None` if they do not say. Blocks.
+    fn confirm_password(&self, site: &str, user: &str) -> Option<bool>;
 }
 
 /// The open vault: read access, and saving a login the user accepted. Called
@@ -185,6 +199,16 @@ pub trait Vault: Send + Sync + 'static {
     /// Writes it: a new item, or only the password of the one that `known`
     /// names. Fails if the vault no longer matches `known`.
     fn save_login(&self, login: &TypedLogin, known: &KnownLogin) -> Result<(), VaultError>;
+    /// Users of the person's accounts that a new one may have, the likely first.
+    fn usual_users(&self, wanted: UserWanted) -> Result<Vec<String>, VaultError>;
+    /// Keeps a password apart, encrypted and on disk when it returns.
+    fn keep_password(&self, kept: &KeptPassword) -> Result<(), VaultError>;
+    /// Those of `page` that are still kept.
+    fn kept_passwords(&self, page: &Page) -> Result<Vec<KeptPassword>, VaultError>;
+    /// Writes it in the account it is for, or in a new one, and no longer keeps
+    /// it apart. Returns the UUID of the account.
+    fn settle_password(&self, kept: &KeptPassword) -> Result<String, VaultError>;
+    fn forget_password(&self, id: &str);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -444,6 +468,7 @@ pub(crate) struct Shared {
     connection: OnceLock<zbus::Connection>,
     fill: fill::State,
     save: save::State,
+    new_password: new_password::State,
 }
 
 impl Shared {
@@ -642,6 +667,7 @@ impl Service {
             connection: OnceLock::new(),
             fill: fill::State::new(fill_host, browsers),
             save: save::State::default(),
+            new_password: new_password::State::default(),
         });
         let connection = zbus::blocking::connection::Builder::session()?
             .serve_at(
@@ -689,6 +715,12 @@ impl Service {
             )?
             .serve_at(
                 OBJECT_PATH,
+                new_password::NewPassword {
+                    shared: shared.clone(),
+                },
+            )?
+            .serve_at(
+                OBJECT_PATH,
                 generator::Generator {
                     shared: shared.clone(),
                 },
@@ -715,6 +747,7 @@ impl Service {
                 had
             };
             self.shared.fill.lock();
+            self.shared.new_password.lock();
             self.shared.host.close_questions();
             let next = self.shared.save.end();
             self.shared.host.close_save_questions(next);
