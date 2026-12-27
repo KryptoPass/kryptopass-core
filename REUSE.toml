@@ -5,3 +5,21 @@ path = ["*.md", "*.toml", "Cargo.lock", "justfile", ".editorconfig", ".gitattrib
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 KryptoPass contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = "crates/kp-unicode-data/data/ucd/*.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "1991-2024 Unicode, Inc."
+SPDX-License-Identifier = "Unicode-3.0"
+
+[[annotations]]
+path = "crates/kp-unicode-data/data/ucd17/*.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "1991-2025 Unicode, Inc."
+SPDX-License-Identifier = "Unicode-3.0"
+
+[[annotations]]
+path = ["crates/kp-unicode-data/data/*.txt", "crates/kp-unicode-data/tests/fixtures/*.json"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2015 - present Microsoft Corporation", "2026 KryptoPass contributors"]
+SPDX-License-Identifier = "MIT"

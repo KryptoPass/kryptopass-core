@@ -1,0 +1,21 @@
+[package]
+name = "kp-unicode-data"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Builds the tables of kp-unicode from the files Unicode publishes"
+publish = false
+
+[lib]
+name = "kryptopass_unicode_data"
+
+[dependencies]
+thiserror = "2.0"
+
+[dev-dependencies]
+serde = "1"
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+# Look-alikes that the translations of VS Code use in each language, where
+# they are ordinary characters. Format: locale ; characters
+#
+# The snapshot behind the data VS Code publishes. To make a new one from a
+# checkout of microsoft/vscode-loc: just unicode-locales <path>
+cs ; 00A0 00D7 2013 2019
+de ; 00A0 00D7 2013 2018 2019 201A
+es ; 00A0 0399 2018 2019
+fr ; 00A0 00B4 2013 2019
+it ; 2018 2019
+ja ; 00A0 2019 30CE FF08 FF09 FF1A FF1F FF5E
+ko ; 00A0 2018 2019
+pl ; 00A0 2013 2019 201A
+pt-BR ; 00A0 2013 2019
+qps-ploc ; 03F1 2019
+ru ; 00A0 0410 0412 0415 0417 041A 041C 041D 041E 0420 0421 0422 0423 0425 042C 0430 0431 0433 0435 043E 0440 0441 0443 0445 2013 2019
+tr ; 0131 2018 2019
+zh-hans ; 2013 2018 2019 FF01 FF08 FF09 FF0C FF1A FF1B FF1F
+zh-hant ; 00A0 2018 2019 2035 FF01 FF08 FF09 FF0C FF11 FF1A FF1B FF1F

@@ -1,0 +1,62 @@
+# Corrections to confusables.txt, applied after the full-width forms.
+# Format: character ; what it looks like. An empty target removes the entry.
+#
+# Unicode groups `|`, `I`, `1` and `l` together, and `0` with `O`. Here each is
+# itself, and what looked like the group is assigned to one of them.
+#
+# Worked out from the data VS Code publishes, so that both agree.
+0030 ; # 0
+0031 ; # 1
+0049 ; # I
+007C ; # |
+0196 ; # Ɩ
+01C0 ; 0049 # ǀ → I
+0399 ; 0049 # Ι → I
+0406 ; 0049 # І → I
+04C0 ; 0049 # Ӏ → I
+06F1 ; 0049 # ۱ → I
+16C1 ; 0049 # ᛁ → I
+2110 ; 0049 # ℐ → I
+2111 ; 0049 # ℑ → I
+2160 ; 0049 # Ⅰ → I
+217C ; 0049 # ⅼ → I
+2223 ; 0049 # ∣ → I
+23FD ; 0049 # ⏽ → I
+2C92 ; 0049 # Ⲓ → I
+2D4F ; 0049 # ⵏ → I
+A4F2 ; 0049 # ꓲ → I
+FFE8 ; 0049 # ￨ → I
+1028A ; 007C # 𐊊 → |
+10309 ; 007C # 𐌉 → |
+16F28 ; 0049 # 𖼨 → I
+1D408 ; 0049 # 𝐈 → I
+1D426 ; 006D # 𝐦 → m
+1D43C ; 0049 # 𝐼 → I
+1D470 ; 0049 # 𝑰 → I
+1D4D8 ; 0049 # 𝓘 → I
+1D529 ; 0049 # 𝔩 → I
+1D540 ; 0049 # 𝕀 → I
+1D55D ; 0049 # 𝕝 → I
+1D574 ; 0049 # 𝕴 → I
+1D591 ; 0049 # 𝖑 → I
+1D5A8 ; 0049 # 𝖨 → I
+1D5C5 ; 0049 # 𝗅 → I
+1D5DC ; 0049 # 𝗜 → I
+1D5F9 ; 0049 # 𝗹 → I
+1D610 ; 0049 # 𝘐 → I
+1D62D ; 0049 # 𝘭 → I
+1D644 ; 0049 # 𝙄 → I
+1D661 ; 0049 # 𝙡 → I
+1D678 ; 0049 # 𝙸 → I
+1D695 ; 0049 # 𝚕 → I
+1D6B0 ; 0049 # 𝚰 → I
+1D6EA ; 0049 # 𝛪 → I
+1D724 ; 0049 # 𝜤 → I
+1D75E ; 0049 # 𝝞 → I
+1D798 ; 0049 # 𝞘 → I
+1D7CF ; 0049 # 𝟏 → I
+1D7D9 ; 0049 # 𝟙 → I
+1D7E3 ; 0049 # 𝟣 → I
+1D7ED ; 0049 # 𝟭 → I
+1D7F7 ; 0049 # 𝟷 → I
+1FBF1 ; 0049 # 🯱 → I

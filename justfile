@@ -44,6 +44,26 @@ clippy:
 audit:
     cargo audit
 
+# Descarga los archivos oficiales de Unicode de una versión (p. ej. 16.0.0).
+[group('Desarrollo')]
+unicode-update version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base=https://www.unicode.org/Public
+    new=$(mktemp -d); trap 'rm -rf "$new"' EXIT
+    # Hasta la 16 los confusables van en /security; desde la 17, junto al resto.
+    curl -fsSL "$base/security/{{ version }}/confusables.txt" -o "$new/confusables.txt" \
+        || curl -fsSL "$base/{{ version }}/security/confusables.txt" -o "$new/confusables.txt"
+    for file in Scripts Blocks DerivedCoreProperties PropList; do
+        curl -fsSL "$base/{{ version }}/ucd/$file.txt" -o "$new/$file.txt"
+    done
+    cp "$new"/*.txt crates/kp-unicode-data/data/ucd/
+
+# Caracteres que usa cada idioma, desde un checkout de microsoft/vscode-loc.
+[group('Desarrollo')]
+unicode-locales checkout:
+    cargo run -q -p kp-unicode-data --example locales -- {{ quote(checkout) }}
+
 #
 # Pruebas
 #
@@ -61,6 +81,21 @@ test-dev-reset:
 [group('Pruebas')]
 turn-smoke:
     KP_TURN_SMOKE=1 cargo test -p kp-lan --test turn_smoke -- --ignored --nocapture
+
+# Compara kp-unicode-data con el repositorio original, que descarga aparte.
+[group('Pruebas')]
+unicode-compare:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+    git clone -q https://github.com/hediet/vscode-unicode-data "$work/original"
+    git -C "$work/original" checkout -q f3d1aeb
+    mkdir "$work/ucd14"
+    for file in Scripts Blocks; do
+        curl -fsSL "https://www.unicode.org/Public/14.0.0/ucd/$file.txt" -o "$work/ucd14/$file.txt"
+    done
+    VSCODE_UNICODE_DATA="$work/original" UCD_14="$work/ucd14" \
+        cargo test -p kp-unicode-data --test upstream -- --ignored
 
 #
 # Puertas

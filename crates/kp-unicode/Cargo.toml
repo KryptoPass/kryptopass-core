@@ -1,0 +1,20 @@
+[package]
+name = "kp-unicode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Characters that look like others or cannot be seen, with the look-alikes VS Code uses"
+publish = false
+
+[lib]
+name = "kryptopass_unicode"
+
+[dependencies]
+unicode-normalization = "0.1.25"
+
+[build-dependencies]
+kryptopass-unicode-data = { package = "kp-unicode-data", path = "../kp-unicode-data" }
+
+[lints]
+workspace = true
