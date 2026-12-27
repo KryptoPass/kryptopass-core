@@ -1973,6 +1973,8 @@ name = "kp-ffi"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "kp-generator",
+ "kp-generator-catalog",
  "kp-identity",
  "kp-memsec",
  "kp-net",

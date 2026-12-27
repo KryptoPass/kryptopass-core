@@ -10,10 +10,12 @@
 //! panic reaches Kotlin as an exception; the app treats it as a failed
 //! operation, never as a partial success.
 
+mod generator;
 mod logging;
 mod net;
 mod pairing;
 
+pub use generator::*;
 pub use logging::init_logging;
 pub use net::*;
 pub use pairing::*;

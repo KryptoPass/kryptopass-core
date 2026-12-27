@@ -25,6 +25,8 @@ bindgen-cli = ["uniffi/cli"]
 
 [dependencies]
 async-trait = "0.1"
+kryptopass_generator = { package = "kp-generator", path = "../kp-generator" }
+kryptopass_generator_catalog = { package = "kp-generator-catalog", path = "../kp-generator-catalog" }
 kryptopass_identity = { package = "kp-identity", path = "../kp-identity" }
 kryptopass_net = { package = "kp-net", path = "../kp-net" }
 kryptopass_pairing = { package = "kp-pairing", path = "../kp-pairing" }
