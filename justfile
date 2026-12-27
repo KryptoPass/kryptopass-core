@@ -64,6 +64,23 @@ unicode-update version:
 unicode-locales checkout:
     cargo run -q -p kp-unicode-data --example locales -- {{ quote(checkout) }}
 
+# Trae las reglas de sitios de Apple. Compila para comprobar que se entienden todas.
+[group('Desarrollo')]
+sites-update commit="main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo=apple/password-manager-resources
+    data=crates/kp-generator-catalog/data/apple
+    new=$(mktemp -d); trap 'rm -rf "$new"' EXIT
+    curl -fsSL -H 'Accept: application/vnd.github.sha' \
+        "https://api.github.com/repos/$repo/commits/{{ commit }}" -o "$new/commit"
+    curl -fsSL "https://raw.githubusercontent.com/$repo/$(<"$new/commit")/quirks/password-rules.json" \
+        -o "$new/rules.json"
+    cp "$new/rules.json" "$data/password-rules.json"
+    echo "$(<"$new/commit")" > "$data/commit.txt"
+    cargo check -p kp-generator-catalog
+    git diff --stat -- "$data"
+
 #
 # Pruebas
 #

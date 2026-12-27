@@ -29,3 +29,15 @@ path = "crates/kp-generator/data/words/*.txt"
 precedence = "override"
 SPDX-FileCopyrightText = "The BIP-0039 authors and word list contributors"
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "crates/kp-generator-catalog/data/profiles/zh/password.toml"
+precedence = "override"
+SPDX-FileCopyrightText = ["The BIP-0039 authors and word list contributors", "2026 KryptoPass contributors"]
+SPDX-License-Identifier = "GPL-3.0-or-later AND MIT"
+
+[[annotations]]
+path = "crates/kp-generator-catalog/data/apple/*"
+precedence = "override"
+SPDX-FileCopyrightText = "2020-2026 Apple Inc."
+SPDX-License-Identifier = "MIT"

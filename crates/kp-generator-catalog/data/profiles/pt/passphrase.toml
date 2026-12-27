@@ -1,0 +1,7 @@
+version = "0.1.0"
+type = "passphrase"
+name = "Português"
+lang = ["pt"]
+words = 6
+capitalize = true
+number = true

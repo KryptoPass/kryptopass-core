@@ -1,0 +1,7 @@
+version = "0.1.0"
+type = "passphrase"
+name = "Čeština"
+lang = ["cs"]
+words = 6
+capitalize = true
+number = true

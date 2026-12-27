@@ -1,0 +1,33 @@
+[package]
+name = "kp-generator-catalog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Generator profiles for each language and the password rules of known sites"
+publish = false
+
+[lib]
+name = "kryptopass_generator_catalog"
+
+[dependencies]
+kryptopass-generator = { package = "kp-generator", path = "../kp-generator" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0"
+
+# The build reads the whole catalog with the same code as the apps, so a wrong
+# profile or rule does not compile.
+[build-dependencies]
+kryptopass-generator = { package = "kp-generator", path = "../kp-generator" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0"
+
+[dev-dependencies]
+rand_chacha = { version = "0.3.1", default-features = false }
+tempfile = "3"
+toml = "1.2"
+
+[lints]
+workspace = true
