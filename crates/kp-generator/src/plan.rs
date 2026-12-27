@@ -32,6 +32,15 @@ pub enum PlanSize {
     Words(u32),
 }
 
+/// How hard a secret is to guess for someone who can try without limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Strength {
+    Weak,
+    Fair,
+    Strong,
+    VeryStrong,
+}
+
 pub(crate) enum Source {
     Characters {
         kind: ProfileKind,
@@ -75,6 +84,20 @@ impl Plan {
     #[must_use]
     pub fn entropy_bits(&self) -> f64 {
         log2(&self.outcomes)
+    }
+
+    /// `None` for a PIN: it is for places that count the attempts.
+    #[must_use]
+    pub fn strength(&self) -> Option<Strength> {
+        if self.kind() == ProfileKind::Pin {
+            return None;
+        }
+        Some(match self.entropy_bits() {
+            ..50.0 => Strength::Weak,
+            ..70.0 => Strength::Fair,
+            ..100.0 => Strength::Strong,
+            _ => Strength::VeryStrong,
+        })
     }
 
     /// Whether there is only one possible output, which makes it predictable.

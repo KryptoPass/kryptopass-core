@@ -65,7 +65,7 @@ pub use analyze::{AnalysisResult, Conflict, ConflictKind, ConflictOrigin, analyz
 pub use budget::{BudgetLimit, ComputeBudget};
 pub use generate::{GenerateError, GeneratedSecret, generate};
 pub use inspect::{Coverage, TextInspection, inspect};
-pub use plan::{Plan, PlanSize};
+pub use plan::{Plan, PlanSize, Strength};
 pub use profile::{
     CharacterClass, Goal, ParseError, ParseErrorKind, Profile, ProfileKind, parse_profile,
 };
