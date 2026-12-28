@@ -9,6 +9,7 @@
 #[cfg(feature = "loopback-dev")]
 mod loopback;
 mod memory;
+pub mod time;
 #[cfg(feature = "loopback-dev")]
 pub use loopback::LoopbackTransport;
 

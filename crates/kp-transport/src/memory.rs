@@ -266,7 +266,7 @@ impl MemoryTransport {
 impl PeerTransport for MemoryTransport {
     async fn send(&mut self, channel: Channel, data: &[u8]) -> Result<(), TransportError> {
         match self.config.send_timeout {
-            Some(deadline) => tokio::time::timeout(deadline, self.send_inner(channel, data))
+            Some(deadline) => crate::time::timeout(deadline, self.send_inner(channel, data))
                 .await
                 .map_err(|_| TransportError::SendTimedOut)?,
             None => self.send_inner(channel, data).await,
@@ -275,7 +275,7 @@ impl PeerTransport for MemoryTransport {
 
     async fn receive(&mut self) -> Result<TransportFrame, TransportError> {
         match self.config.receive_timeout {
-            Some(deadline) => tokio::time::timeout(deadline, self.receive_inner())
+            Some(deadline) => crate::time::timeout(deadline, self.receive_inner())
                 .await
                 .map_err(|_| TransportError::ReceiveTimedOut)?,
             None => self.receive_inner().await,

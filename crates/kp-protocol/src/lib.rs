@@ -6,11 +6,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
 
 use prost::Message;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 
 /// Current wire protocol version.
 pub const PROTOCOL_VERSION: u32 = 1;

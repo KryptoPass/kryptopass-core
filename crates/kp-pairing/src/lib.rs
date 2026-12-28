@@ -19,12 +19,14 @@ use kryptopass_protocol::{
     Channel, HandshakeRole, MessagePayload, NoiseHandshakeOrder, ProtocolError, SessionCodec,
     channel_for_type, decode_pairing_invite, encode_pairing_invite, proto,
 };
-use kryptopass_transport::{PeerTransport, TransportError};
+use kryptopass_transport::{
+    PeerTransport, TransportError,
+    time::{Instant, timeout},
+};
 use prost::Message;
 use sha2::Sha256;
 use snow::{Builder, HandshakeState, TransportState, params::NoiseParams};
 use thiserror::Error;
-use tokio::time::timeout;
 use zeroize::{Zeroize, Zeroizing};
 
 /// Current pairing and protocol version.
@@ -146,7 +148,7 @@ pub struct PairingConfig {
     pub timeout: Duration,
     /// The exact peer identity expected during reconnect; required in that mode.
     pub expected_peer: Option<PublicIdentity>,
-    created_at: tokio::time::Instant,
+    created_at: Instant,
 }
 
 impl PairingConfig {
@@ -161,7 +163,7 @@ impl PairingConfig {
             now_ms,
             timeout: DEFAULT_PAIRING_TIMEOUT,
             expected_peer: None,
-            created_at: tokio::time::Instant::now(),
+            created_at: Instant::now(),
         }
     }
 
@@ -181,7 +183,7 @@ impl PairingConfig {
             now_ms,
             timeout: DEFAULT_PAIRING_TIMEOUT,
             expected_peer: Some(expected_peer),
-            created_at: tokio::time::Instant::now(),
+            created_at: Instant::now(),
         }
     }
 
@@ -806,7 +808,7 @@ impl<'a, T: PeerTransport> PairingEngine<'a, T> {
             remaining.min(self.config.timeout)
         });
         self.state = PairingState::Connecting;
-        let deadline = tokio::time::Instant::now() + operation_timeout;
+        let deadline = Instant::now() + operation_timeout;
         let result = timeout(
             operation_timeout,
             self.run_inner(invitation, approval, deadline),
@@ -854,7 +856,7 @@ impl<'a, T: PeerTransport> PairingEngine<'a, T> {
         &mut self,
         invitation: Option<&PairingInvitation>,
         approval: &mut dyn LocalApproval,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Result<
         (
             PublicIdentity,
@@ -1088,7 +1090,7 @@ impl<'a, T: PeerTransport> PairingEngine<'a, T> {
         }
 
         self.state = PairingState::PersistingTrust;
-        if tokio::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return Err(PairingError::Expired);
         }
         if self.config.mode == PairingMode::Pairing {

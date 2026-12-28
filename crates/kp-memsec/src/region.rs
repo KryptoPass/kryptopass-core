@@ -182,7 +182,12 @@ impl Region {
         // Refresh kernel observations at most once per second instead of per keystroke.
         // A stale sample never overrides syscall results or internal reservations.
         type Observation = (Option<usize>, Option<usize>, Option<usize>);
+        #[cfg(any(unix, windows))]
         static OBSERVATION: Mutex<Option<(std::time::Instant, Observation)>> = Mutex::new(None);
+        // Elsewhere there is no kernel to observe, nor a clock to time it with.
+        #[cfg(not(any(unix, windows)))]
+        let (observed, maps, max_maps): Observation = (None, None, None);
+        #[cfg(any(unix, windows))]
         let (observed, maps, max_maps) = {
             let mut cache = OBSERVATION.lock().unwrap_or_else(|p| p.into_inner());
             if cache
@@ -226,9 +231,7 @@ impl Region {
                         false
                     }
                 };
-                // SAFETY: `ptr` is a fresh page-aligned mapping of `size`
-                // readable and writable bytes that this region exclusively owns.
-                let locked = lock && unsafe { memsec::mlock(ptr.as_ptr(), size) };
+                let locked = lock && lock_pages(ptr, size);
                 if lock && !locked {
                     budget().locked -= size;
                 }
@@ -284,10 +287,7 @@ impl Drop for Region {
         match self.storage {
             Storage::Mapping(ptr) => {
                 // memsec also wipes; never call it for an unowned/unlocked range.
-                let unlocked = !self.status.locked
-                    // SAFETY: the range is this region's own mapping and was
-                    // locked by `new` (status.locked), and it is still mapped.
-                    || unsafe { memsec::munlock(ptr.as_ptr(), self.size) };
+                let unlocked = !self.status.locked || unlock_pages(ptr, self.size);
                 let released = unmap(ptr, self.size);
                 let mut b = budget();
                 if self.status.locked && (unlocked || released) {
@@ -367,6 +367,32 @@ fn unmap(ptr: NonNull<u8>, size: usize) -> bool {
                 windows_sys::Win32::System::Memory::MEM_RELEASE,
             ) != 0
         }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (ptr, size);
+        false
+    }
+}
+fn lock_pages(ptr: NonNull<u8>, size: usize) -> bool {
+    #[cfg(any(unix, windows))]
+    {
+        // SAFETY: `ptr` is a fresh page-aligned mapping of `size` readable and
+        // writable bytes made by `map` that the calling region exclusively owns.
+        unsafe { memsec::mlock(ptr.as_ptr(), size) }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (ptr, size);
+        false
+    }
+}
+fn unlock_pages(ptr: NonNull<u8>, size: usize) -> bool {
+    #[cfg(any(unix, windows))]
+    {
+        // SAFETY: the range is the dropping region's own mapping, locked by
+        // `lock_pages` and still mapped.
+        unsafe { memsec::munlock(ptr.as_ptr(), size) }
     }
     #[cfg(not(any(unix, windows)))]
     {
