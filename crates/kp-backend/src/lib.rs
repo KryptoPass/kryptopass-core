@@ -4,6 +4,7 @@
 pub mod app_info;
 pub mod backup;
 pub mod bus_vault;
+mod error;
 pub mod icons;
 pub mod import;
 pub mod infrastructure;
@@ -20,3 +21,5 @@ pub mod summaries;
 pub mod transport_diagnostics;
 mod usual_users;
 pub mod vault_access;
+
+pub use error::CoreError;

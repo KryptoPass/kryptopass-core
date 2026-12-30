@@ -62,14 +62,14 @@ fn process_security_child() {
     // SAFETY: baseline is initialized and its lifetime covers this call.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &baseline) }, 0);
     for _ in 0..2 {
-        prepare();
+        prepare().unwrap();
         let prepared = core_limit();
         assert_eq!(prepared.rlim_cur, 0);
         assert_eq!(prepared.rlim_max, inherited.rlim_max);
         assert_eq!(dumpable(), 1);
     }
     for _ in 0..2 {
-        initialize();
+        initialize().unwrap();
         let hardened = core_limit();
         assert_eq!(hardened.rlim_cur, 0);
         assert_eq!(hardened.rlim_max, inherited.rlim_max);

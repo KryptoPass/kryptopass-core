@@ -126,7 +126,7 @@ fn isolated_gpg_roundtrip() -> Result<()> {
     };
     // SAFETY: initialized limit is valid for this call; only this child is affected.
     ensure!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } == 0);
-    crate::process_security::initialize();
+    crate::process_security::initialize()?;
     gpg(
         &home,
         &[
