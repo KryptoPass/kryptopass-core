@@ -230,6 +230,30 @@ pub(crate) fn items(connection: &Connection, index: &OpenIndex) -> StoreResult<V
     Ok(items)
 }
 
+/// When the first version of each item was written. A version's clock is later
+/// than its parents', so the first one has the lowest.
+pub(crate) fn items_added(connection: &Connection) -> StoreResult<HashMap<SecretId, u64>> {
+    let mut statement = connection
+        .prepare(
+            "SELECT record_id, MIN(clock_millis) FROM versions WHERE record_kind = 1 \
+             GROUP BY record_id",
+        )
+        .sql()?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .sql()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .sql()?;
+    rows.into_iter()
+        .map(|(record, added)| {
+            let added = u64::try_from(added).map_err(|_| corrupt("version clock"))?;
+            Ok((item_id(&record)?, added))
+        })
+        .collect()
+}
+
 pub(crate) fn item_meta(
     connection: &Connection,
     index: &OpenIndex,

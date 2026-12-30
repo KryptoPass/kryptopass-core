@@ -13,8 +13,12 @@ impl ItemContent {
     /// card number loses its separators, derived fields are recomputed from
     /// their source, and empty values and empty list entries are dropped.
     ///
-    /// Free text and secrets are never altered: whitespace in a password is
-    /// part of it. Entries whose id the template does not know are left for
+    /// Text on one line loses the control characters around it, and a secret
+    /// only its line breaks: they come along when copying, cannot be seen and
+    /// would be refused. Spaces stay, since they may be part of a password or
+    /// a network name. Text with several lines is never altered.
+    ///
+    /// Entries whose id the template does not know are left for
     /// [`ItemContent::validate`] to report.
     pub fn normalize(&mut self, template: &Template) {
         self.values.retain_mut(|entry| {
@@ -33,6 +37,12 @@ impl ItemContent {
                 }
             }
         });
+        for entry in &mut self.custom {
+            trim_matches(&mut entry.key, char::is_control);
+            if !entry.multiline {
+                trim_matches(&mut entry.value, is_line_break);
+            }
+        }
         self.derive(template);
     }
 
@@ -94,17 +104,23 @@ fn normalize_text(field: &Field, text: &mut SensitiveText) {
                 *text = uri;
             }
         }
-        FieldType::Text
-        | FieldType::Multiline
-        | FieldType::Secret
-        | FieldType::SecretMultiline
-        | FieldType::SshPrivateKey => {}
+        FieldType::Text => trim_matches(text, char::is_control),
+        FieldType::Secret => trim_matches(text, is_line_break),
+        FieldType::Multiline | FieldType::SecretMultiline | FieldType::SshPrivateKey => {}
     }
 }
 
-/// Replaces the text with a trimmed copy; the old buffer is zeroized on drop.
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r')
+}
+
 fn trim(text: &mut SensitiveText) {
-    let trimmed = text.trim();
+    trim_matches(text, char::is_whitespace);
+}
+
+/// Replaces the text with a trimmed copy; the old buffer is zeroized on drop.
+fn trim_matches(text: &mut SensitiveText, unwanted: fn(char) -> bool) {
+    let trimmed = text.trim_matches(unwanted);
     if trimmed.len() != text.len() {
         *text = SensitiveText::from(trimmed);
     }

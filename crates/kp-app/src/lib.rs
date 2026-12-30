@@ -30,7 +30,9 @@ pub use form::{Form, FormChoice, FormField, FormSection};
 pub use import::{
     Adaptations, PreparedImport, importers, prepare_import, read_export, store_import,
 };
-pub use login::{Candidate, Credentials, candidates, credentials, new_login, with_password};
+pub use login::{
+    Candidate, Credentials, candidates, credentials, new_login, with_credentials, with_password,
+};
 pub use search::{VaultSearchSource, catalog_records};
 pub use session::{AppVault, VaultSession};
 pub use summary::summary_of;

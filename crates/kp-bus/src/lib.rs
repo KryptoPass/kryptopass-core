@@ -34,7 +34,7 @@ pub use new_password::{
     KeptPassword, PageRules, PasswordAnswer, PasswordChoices, PasswordNotice, PasswordQuestion,
     PasswordUse, UserWanted,
 };
-pub use save::{KnownLogin, SaveAnswer, SaveQuestion, TypedLogin};
+pub use save::{KnownLogin, LoginDraft, LoginEdit, SaveAnswer, SaveQuestion, TypedLogin};
 
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{DeserializeDict, SerializeDict, Type, as_value};
@@ -153,15 +153,25 @@ pub trait Host: Send + Sync + 'static {
     /// Takes down the questions of `offer_save` with a lower number, also one
     /// that is about to be shown.
     fn close_save_questions(&self, before: u64);
-    /// Tells the user that a login they chose to save was not.
+    /// Shows a login for the user to correct, `None` if they leave it as it is.
+    /// Blocks like `choose_account`, but only `close_edits` takes it down: what
+    /// they are typing outlives other questions.
+    fn edit_login(&self, draft: &LoginDraft) -> Option<LoginEdit>;
+    /// Takes down those of `edit_login`: the vault was locked.
+    fn close_edits(&self);
+    /// Tells the user that a login they chose to save, or what they changed in
+    /// it, was not saved.
     fn save_failed(&self);
     /// Shows a password for the user to accept, `None` if they dismiss it.
     /// Blocks like `choose_account`, and `close_questions` takes it down.
     fn choose_password(&self, question: &PasswordQuestion) -> Option<PasswordAnswer>;
+    /// Tells the user that a new password is in the vault, with an empty `user`
+    /// if nobody knows it. Blocks; whether they want to correct it.
+    fn password_saved(&self, site: &str, user: &str) -> bool;
     /// Tells the user what was done with a new password. May block.
     fn password_notice(&self, notice: &PasswordNotice);
     /// Asks whether the account or the change went well, to save its password:
-    /// `false` to forget it, `None` if they do not say. Blocks.
+    /// `false` to discard it, `None` if they do not say. Blocks.
     fn confirm_password(&self, site: &str, user: &str) -> Option<bool>;
 }
 
@@ -199,16 +209,24 @@ pub trait Vault: Send + Sync + 'static {
     /// Writes it: a new item, or only the password of the one that `known`
     /// names. Fails if the vault no longer matches `known`.
     fn save_login(&self, login: &TypedLogin, known: &KnownLogin) -> Result<(), VaultError>;
+    /// Changes only what is given of the login `id`.
+    fn edit_login(
+        &self,
+        id: &str,
+        user: Option<&str>,
+        password: Option<&Zeroizing<String>>,
+    ) -> Result<(), VaultError>;
     /// Users of the person's accounts that a new one may have, the likely first.
     fn usual_users(&self, wanted: UserWanted) -> Result<Vec<String>, VaultError>;
-    /// Keeps a password apart, encrypted and on disk when it returns.
+    /// Puts a password in the history, encrypted and on disk when it returns.
     fn keep_password(&self, kept: &KeptPassword) -> Result<(), VaultError>;
-    /// Those of `page` that are still kept.
+    /// Those of `page` that are in the history and not in the vault.
     fn kept_passwords(&self, page: &Page) -> Result<Vec<KeptPassword>, VaultError>;
-    /// Writes it in the account it is for, or in a new one, and no longer keeps
-    /// it apart. Returns the UUID of the account.
+    /// Writes it in the account it is for, or in a new one. Returns the UUID of
+    /// the account.
     fn settle_password(&self, kept: &KeptPassword) -> Result<String, VaultError>;
-    fn forget_password(&self, id: &str);
+    /// Stops offering it. It stays in the history for a while.
+    fn discard_password(&self, id: &str);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -749,6 +767,7 @@ impl Service {
             self.shared.fill.lock();
             self.shared.new_password.lock();
             self.shared.host.close_questions();
+            self.shared.host.close_edits();
             let next = self.shared.save.end();
             self.shared.host.close_save_questions(next);
             tracing::info!(phase = "bus", had_pending, "bus grants cleared on lock");

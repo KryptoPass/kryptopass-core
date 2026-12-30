@@ -27,8 +27,9 @@ use zeroize::Zeroizing;
 use crate::fill::{Client, FieldPlace, cancelled, expired, pipe, read_page};
 use crate::generator::{MAX_EXCLUDED_CHARS, MAX_RULES_BYTES, class_named};
 use crate::policy::record_delivery;
+use crate::save::LoginDraft;
 use crate::shown_user::ShownUser;
-use crate::{Action, Error, FillAccount, FillField, Shared};
+use crate::{Action, Error, FillAccount, FillField, Shared, VaultError};
 
 /// How long a page may take to accept or refuse a password.
 const LIFETIME: Duration = Duration::from_secs(600);
@@ -152,8 +153,6 @@ pub enum PasswordNotice {
         place: Option<FieldPlace>,
         browser_pid: u32,
     },
-    /// The page took it, and it is in the vault.
-    Saved { site: String, user: String },
     /// The page took it, but it could not be put in the vault. It is still kept.
     NotSaved { site: String },
 }
@@ -189,6 +188,15 @@ struct Ticket {
     refused: Option<PageRules>,
     /// One was already changed without asking.
     adjusted: bool,
+    /// Kept ones that the user changed for another. A page may have taken one
+    /// without anybody noticing: see [`Shared::settle`].
+    former: Vec<Former>,
+}
+
+#[derive(Clone)]
+struct Former {
+    id: String,
+    user: String,
 }
 
 impl Ticket {
@@ -367,7 +375,7 @@ impl NewPassword {
         };
         self.keep(&kept).await?;
         if let Err(error) = self.check(&client, connection, turn).await {
-            self.forget(kept.id).await;
+            self.discard(kept.id).await;
             return Err(error);
         }
         let values = Values {
@@ -397,6 +405,7 @@ impl NewPassword {
                 until: Instant::now() + LIFETIME,
                 refused: None,
                 adjusted: false,
+                former: Vec::new(),
             },
         );
         self.watch(id.clone(), connection);
@@ -561,6 +570,12 @@ impl NewPassword {
                 .get_mut(&ticket)
                 .filter(|ticket| ticket.kept.id == known.kept.id)
                 .ok_or_else(expired)?;
+            if reason == "gesture" {
+                ticket.former.push(Former {
+                    id: known.kept.id.clone(),
+                    user: known.kept.user.clone(),
+                });
+            }
             ticket.kept = kept.clone();
             ticket.account = known.account.clone();
             ticket.choices = choices;
@@ -570,11 +585,13 @@ impl NewPassword {
             Ok(())
         });
         if let Err(error) = checked {
-            self.forget(kept.id).await;
+            self.discard(kept.id).await;
             return Err(error);
         }
-        // The page never took it.
-        self.forget(known.kept.id).await;
+        // The page said that it does not take it.
+        if reason != "gesture" {
+            self.discard(known.kept.id).await;
+        }
         if !user.is_empty() {
             record_delivery(&client.browser.exe, "username", "password");
         }
@@ -722,9 +739,9 @@ impl NewPassword {
             })
     }
 
-    async fn forget(&self, id: String) {
+    async fn discard(&self, id: String) {
         let vault = self.shared.vault.clone();
-        blocking::unblock(move || vault.forget_password(&id)).await;
+        blocking::unblock(move || vault.discard_password(&id)).await;
     }
 
     async fn check(
@@ -772,10 +789,13 @@ impl NewPassword {
                     let saves =
                         blocking::unblock(move || host.confirm_password(&site, &user)).await;
                     match saves {
-                        Some(true) => shared.settle(ticket.kept, ticket.page).await,
+                        Some(true) => {
+                            shared.settle(ticket.kept, ticket.former, ticket.page).await;
+                        }
                         Some(false) => {
                             let vault = shared.vault.clone();
-                            blocking::unblock(move || vault.forget_password(&ticket.kept.id)).await;
+                            blocking::unblock(move || vault.discard_password(&ticket.kept.id))
+                                .await;
                         }
                         // Offered again in that site.
                         None => {}
@@ -809,30 +829,80 @@ impl Shared {
         connection
             .executor()
             .spawn(
-                async move { shared.settle(kept, ticket.page).await },
+                async move { shared.settle(kept, ticket.former, ticket.page).await },
                 "password",
             )
             .detach();
         true
     }
 
-    async fn settle(self: Arc<Self>, kept: KeptPassword, page: Page) {
-        let (vault, user) = (self.vault.clone(), kept.user.clone());
-        let written = blocking::unblock(move || vault.settle_password(&kept)).await;
-        let site = page.address();
-        let notice = match written {
-            Ok(_) => {
-                tracing::info!(phase = "password", "new password saved");
+    /// Puts it in the vault. Of those before it, only the ones of that same user
+    /// are of no use: any other may be the password of another account.
+    async fn settle(self: Arc<Self>, kept: KeptPassword, former: Vec<Former>, page: Page) {
+        let vault = self.vault.clone();
+        let draft = LoginDraft {
+            site: page.address(),
+            user: kept.user.clone(),
+            password: kept.password.clone(),
+            saved: true,
+        };
+        let written = blocking::unblock(move || {
+            let id = vault.settle_password(&kept)?;
+            let user = kept.user.to_lowercase();
+            for old in former {
+                if !user.is_empty() && old.user.to_lowercase() == user {
+                    vault.discard_password(&old.id);
+                }
+            }
+            Ok::<_, VaultError>(id)
+        })
+        .await;
+        let host = self.host.clone();
+        match written {
+            Ok(id) => {
+                tracing::info!(
+                    phase = "password",
+                    user = !draft.user.is_empty(),
+                    "new password saved"
+                );
                 self.dispatch(Action::VaultChanged);
-                PasswordNotice::Saved { site, user }
+                self.correct(id, draft).await;
             }
             Err(error) => {
                 tracing::warn!(phase = "password", ?error, "new password not saved");
-                PasswordNotice::NotSaved { site }
+                let notice = PasswordNotice::NotSaved { site: draft.site };
+                blocking::unblock(move || host.password_notice(&notice)).await;
             }
+        }
+    }
+
+    /// Says that the account `id` was saved, and lets the user correct it.
+    async fn correct(&self, id: String, draft: LoginDraft) {
+        let (host, site, user) = (self.host.clone(), draft.site.clone(), draft.user.clone());
+        if !blocking::unblock(move || host.password_saved(&site, &user)).await {
+            return;
+        }
+        let (user, password) = (draft.user.clone(), draft.password.clone());
+        let Some(edit) = self.edit(draft).await else {
+            return;
         };
-        let host = self.host.clone();
-        blocking::unblock(move || host.password_notice(&notice)).await;
+        let user = (edit.user != user).then_some(edit.user);
+        let password = (edit.password != password).then_some(edit.password);
+        if user.is_none() && password.is_none() {
+            return;
+        }
+        let vault = self.vault.clone();
+        let written =
+            blocking::unblock(move || vault.edit_login(&id, user.as_deref(), password.as_ref()))
+                .await;
+        match written {
+            Ok(()) => self.dispatch(Action::VaultChanged),
+            Err(error) => {
+                tracing::warn!(phase = "password", ?error, "account not corrected");
+                let host = self.host.clone();
+                blocking::unblock(move || host.save_failed()).await;
+            }
+        }
     }
 }
 
@@ -1050,6 +1120,7 @@ mod tests {
             until,
             refused: None,
             adjusted: false,
+            former: Vec::new(),
         })
     }
 

@@ -29,7 +29,7 @@ use kryptopass_core::{
 };
 use kryptopass_identity::DeviceIdentity;
 use rusqlite::Connection;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use convert::{SqlResult, StoreResult};
@@ -88,6 +88,10 @@ impl Store for SqliteStore {
 
     fn items(&self) -> Result<Vec<ItemMeta>, StoreError> {
         self.read(|connection| read::items(connection, &self.index))
+    }
+
+    fn items_added(&self) -> Result<HashMap<SecretId, u64>, StoreError> {
+        self.read(read::items_added)
     }
 
     fn item_meta(&self, id: SecretId) -> Result<Option<ItemMeta>, StoreError> {

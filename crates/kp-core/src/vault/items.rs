@@ -1,5 +1,6 @@
 //! Creating, reading, editing and deleting items.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::error::VaultError;
@@ -19,6 +20,13 @@ impl<S: Store, C: Cipher> Vault<S, C> {
     /// Metadata of every item, for lists and search, without decrypting.
     pub fn list_items(&self) -> Result<Vec<ItemMeta>, VaultError> {
         logged("list_items", self.store.items().map_err(Into::into))
+    }
+
+    /// When each item was added, in Unix milliseconds: the time of its first
+    /// version, the same on every device. An imported item counts from its
+    /// import.
+    pub fn items_added(&self) -> Result<HashMap<SecretId, u64>, VaultError> {
+        logged("items_added", self.store.items_added().map_err(Into::into))
     }
 
     /// Decrypts an item for viewing or editing, migrated to the current

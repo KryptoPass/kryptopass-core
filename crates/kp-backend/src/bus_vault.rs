@@ -18,8 +18,8 @@ use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 use zeroize::Zeroizing;
 
 use crate::infrastructure::entry_icons;
-use crate::kept_passwords;
 use crate::opened_logins::{self, OpenedLogin};
+use crate::password_history;
 use crate::saved_logins;
 use crate::search::{self, SearchScope};
 use crate::summaries;
@@ -397,8 +397,17 @@ impl kryptopass_bus::Vault for BusVault {
         saved_logins::save(login, known).map(|_| ())
     }
 
+    fn edit_login(
+        &self,
+        id: &str,
+        user: Option<&str>,
+        password: Option<&Zeroizing<String>>,
+    ) -> Result<(), VaultError> {
+        saved_logins::edit(id, user, password)
+    }
+
     fn keep_password(&self, kept: &KeptPassword) -> Result<(), VaultError> {
-        kept_passwords::keep(&open()?, kept).map_err(|error| {
+        password_history::add(&open()?, kept).map_err(|error| {
             tracing::warn!(phase = "password", error = %format!("{error:#}"), "password not kept");
             VaultError::Unavailable
         })
@@ -419,7 +428,7 @@ impl kryptopass_bus::Vault for BusVault {
         if !search::is_unlocked() {
             return Err(VaultError::Locked);
         }
-        kept_passwords::of_page(page).map_err(|error| {
+        password_history::of_page(page).map_err(|error| {
             tracing::warn!(phase = "password", error = %format!("{error:#}"), "kept passwords not read");
             VaultError::Unavailable
         })
@@ -427,12 +436,12 @@ impl kryptopass_bus::Vault for BusVault {
 
     fn settle_password(&self, kept: &KeptPassword) -> Result<String, VaultError> {
         let id = saved_logins::settle(kept)?;
-        kept_passwords::forget(&kept.id);
+        password_history::saved(&kept.id, &id);
         Ok(id)
     }
 
-    fn forget_password(&self, id: &str) {
-        kept_passwords::forget(id);
+    fn discard_password(&self, id: &str) {
+        password_history::discard(id);
     }
 }
 

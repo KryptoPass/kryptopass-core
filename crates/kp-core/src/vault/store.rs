@@ -9,6 +9,7 @@
 //! them again inside its transaction, because another writer may have changed
 //! the data in between. That second check is what makes a revision a guarantee.
 
+use std::collections::HashMap;
 use thiserror::Error;
 
 use super::record::{ItemMeta, ItemRecord, ItemVersion, VersionId, VersionInfo};
@@ -278,6 +279,10 @@ pub trait Store {
 
     /// Metadata of every item, without loading encrypted payloads.
     fn items(&self) -> Result<Vec<ItemMeta>, StoreError>;
+
+    /// When the first version of each item was written, in Unix milliseconds,
+    /// also for items this device cannot open.
+    fn items_added(&self) -> Result<HashMap<SecretId, u64>, StoreError>;
 
     /// Metadata of one item, without loading its encrypted payload.
     fn item_meta(&self, id: SecretId) -> Result<Option<ItemMeta>, StoreError>;

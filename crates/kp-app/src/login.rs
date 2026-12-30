@@ -84,6 +84,40 @@ pub fn with_password(
     draft.into_edit().ok_or(AppError::NotFillable)
 }
 
+/// The edit that changes only the username or the password that are given. Each
+/// goes to the field that holds it now, or to the first one made for it.
+pub fn with_credentials(
+    vault: &AppVault,
+    id: SecretId,
+    username: Option<SensitiveText>,
+    password: Option<SensitiveText>,
+) -> Result<ItemEdit, AppError> {
+    let item = vault.open_item(id)?;
+    if item.meta.state.trashed {
+        return Err(VaultError::StaleRevision.into());
+    }
+    let template = vault
+        .templates()
+        .template(item.meta.state.template.as_str())?;
+    let mut draft = Draft::edit(&item);
+    for (value, tokens) in [(username, USERNAMES), (password, PASSWORDS)] {
+        let Some(value) = value else { continue };
+        let fields = || {
+            tokens.iter().flat_map(|token| {
+                template
+                    .fields()
+                    .filter(move |field| field.autocomplete == Some(*token))
+            })
+        };
+        let field = fields()
+            .find(|field| first(&item.content, field.id.as_str()).is_some())
+            .or_else(|| fields().next())
+            .ok_or(AppError::NotFillable)?;
+        draft.set_text(template, field.id.as_str(), value)?;
+    }
+    draft.into_edit().ok_or(AppError::NotFillable)
+}
+
 /// Items that are not in the trash and whose template is fillable.
 pub fn candidates(vault: &AppVault) -> Result<Vec<Candidate>, AppError> {
     let templates = vault.templates();
@@ -127,12 +161,11 @@ pub fn credentials(vault: &AppVault, candidate: &Candidate) -> Result<Credential
 }
 
 pub(crate) fn username(content: &ItemContent, template: &Template) -> Option<SensitiveText> {
-    by_token(
-        content,
-        template,
-        &[Autocomplete::Username, Autocomplete::Email],
-    )
+    by_token(content, template, USERNAMES)
 }
+
+/// Fields a username comes from, the usual one first.
+const USERNAMES: &[Autocomplete] = &[Autocomplete::Username, Autocomplete::Email];
 
 /// Fields a password comes from, the usual one first.
 const PASSWORDS: &[Autocomplete] = &[Autocomplete::CurrentPassword, Autocomplete::NewPassword];

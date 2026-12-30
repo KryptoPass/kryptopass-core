@@ -63,10 +63,29 @@ pub struct SaveQuestion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveAnswer {
     Save,
+    /// Correct it first, with [`Host::edit_login`](crate::Host::edit_login).
+    Edit,
     /// Not now: the next sign-in asks again.
     Later,
     /// Not in this site.
     Never,
+}
+
+/// A login for the user to correct.
+pub struct LoginDraft {
+    /// Host of the page, as the browser reports it.
+    pub site: String,
+    pub user: String,
+    pub password: Zeroizing<String>,
+    /// It is in the vault already: leaving it as it is loses nothing.
+    pub saved: bool,
+}
+
+/// What the user left in a [`LoginDraft`].
+#[derive(Clone)]
+pub struct LoginEdit {
+    pub user: String,
+    pub password: Zeroizing<String>,
 }
 
 /// The one offer that may be on screen, and whose it is. Offers are numbered,
@@ -177,9 +196,28 @@ impl Shared {
         blocking::unblock(move || host.close_save_questions(before)).await;
     }
 
-    async fn offer(self: Arc<Self>, number: u64, login: Arc<TypedLogin>) {
+    /// `None` if the user leaves it as it was.
+    pub(crate) async fn edit(&self, draft: LoginDraft) -> Option<LoginEdit> {
+        let host = self.host.clone();
+        let (draft, edit) = blocking::unblock(move || {
+            let edit = host.edit_login(&draft);
+            (draft, edit)
+        })
+        .await;
+        let mut edit = edit?;
+        // Copied along with the text, and impossible to see.
+        edit.user.retain(|c| !c.is_control());
+        edit.user = edit.user.trim().to_owned();
+        let fits = edit.user.len() <= MAX_USER_BYTES
+            && (1..=MAX_PASSWORD_BYTES).contains(&edit.password.len());
+        let changed = edit.user != draft.user || edit.password != draft.password;
+        tracing::info!(phase = "save", fits, changed, "login edited");
+        fits.then_some(edit)
+    }
+
+    async fn offer(self: Arc<Self>, number: u64, mut login: Arc<TypedLogin>) {
         self.close_save_questions(number).await;
-        let known = if self.is_locked() {
+        let mut known = if self.is_locked() {
             None
         } else {
             match self.known_login(&login).await {
@@ -203,11 +241,43 @@ impl Shared {
             user: login.user.clone(),
             known: known.clone(),
         };
-        let host = self.host.clone();
-        let answer = blocking::unblock(move || host.offer_save(&question)).await;
-        tracing::info!(phase = "save", ?answer, "save answered");
+        let answer = loop {
+            let (host, question) = (self.host.clone(), question.clone());
+            let answer = blocking::unblock(move || host.offer_save(&question)).await;
+            tracing::info!(phase = "save", ?answer, "save answered");
+            if answer != Some(SaveAnswer::Edit) {
+                break answer;
+            }
+            let draft = LoginDraft {
+                site: login.page.address(),
+                user: login.user.clone(),
+                password: login.password.clone(),
+                saved: false,
+            };
+            let Some(edit) = self.edit(draft).await.filter(|edit| !edit.user.is_empty()) else {
+                // Not editing it is not refusing to save it.
+                if self.save.is_current(number) {
+                    continue;
+                }
+                return;
+            };
+            if edit.user != login.user || edit.password != login.password {
+                login = Arc::new(TypedLogin {
+                    page: login.page.clone(),
+                    user: edit.user,
+                    password: edit.password,
+                });
+                // It may be another account now.
+                known = if self.is_locked() {
+                    None
+                } else {
+                    self.known_login(&login).await.ok()
+                };
+            }
+            break Some(SaveAnswer::Save);
+        };
         match answer {
-            Some(SaveAnswer::Save) => {}
+            Some(SaveAnswer::Save | SaveAnswer::Edit) => {}
             Some(SaveAnswer::Never) => {
                 self.policy().never_save(login.page.origin());
                 self.dispatch(Action::GrantsChanged);
