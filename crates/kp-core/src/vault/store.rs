@@ -16,10 +16,8 @@ use super::record::{ItemMeta, ItemRecord, ItemVersion, VersionId, VersionInfo};
 use super::settings::KeySettings;
 use super::state::{OpenedFolder, OpenedState};
 use super::summary::Summary;
-use crate::EntryIconAsset;
 use crate::SensitiveBytes;
 use crate::domain::{Folder, FolderId, KeyFingerprint, RecipientSet, SecretId, SecretLink};
-use uuid::Uuid;
 
 /// Why the store refused or failed a read or a change.
 #[derive(Debug, Error)]
@@ -104,8 +102,6 @@ pub struct PutItem {
     /// Wall-clock milliseconds since the Unix epoch. The store derives the
     /// version's clock from it and the parents' clocks, inside the change.
     pub now_millis: u64,
-    /// Image to store when the icon is a newly chosen picture.
-    pub icon_asset: Option<EntryIconAsset>,
     pub link: LinkChange,
 }
 
@@ -290,9 +286,6 @@ pub trait Store {
     fn item(&self, id: SecretId) -> Result<Option<ItemRecord>, StoreError>;
 
     fn links(&self) -> Result<Vec<SecretLink>, StoreError>;
-
-    /// A stored icon image, validated; `None` when no version uses it.
-    fn icon_asset(&self, id: Uuid) -> Result<Option<EntryIconAsset>, StoreError>;
 
     /// The item paired with `id`, if any.
     fn link_of(&self, id: SecretId) -> Result<Option<SecretId>, StoreError>;

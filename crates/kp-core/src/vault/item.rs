@@ -2,7 +2,6 @@
 
 use super::record::{ItemMeta, VersionId};
 use super::store::LinkChange;
-use crate::EntryIconAsset;
 use crate::domain::item::ItemContent;
 use crate::domain::{FolderId, RecipientSet, SecretId};
 
@@ -18,14 +17,11 @@ pub enum Recipients {
 /// The icon a person picks for an item.
 #[derive(Clone, Debug)]
 pub enum IconChoice {
-    /// Derived from the content, such as the favicon of the first website.
+    /// The one of the first website, if the content has any.
     Automatic,
-    /// A freedesktop theme icon name.
-    Theme(String),
-    /// A picture, stored as a normalized PNG with the item.
-    Image(EntryIconAsset),
-    /// The picture another version names, whose image may not be here.
-    StoredImage(uuid::Uuid),
+    /// An image that `kp-icons` keeps, by its SHA-256 in hexadecimal. It may
+    /// not be here yet: another device chose it.
+    Custom(String),
 }
 
 /// An item to create.

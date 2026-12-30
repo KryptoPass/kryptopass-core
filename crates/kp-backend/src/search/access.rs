@@ -158,6 +158,7 @@ impl VaultSearch {
         if locked {
             crate::opened_logins::forget();
         } else {
+            crate::icons::open();
             refresh_in_background("unlock");
         }
     }
@@ -172,6 +173,7 @@ impl VaultSearch {
             .unwrap_or_else(PoisonError::into_inner);
         let epoch = self.state().epoch;
         let items = vault.list_items()?;
+        crate::icons::set_used(&items);
         let folders = vault.list_folders()?;
         let current = Catalog::of(&items, &folders);
         if self.state().catalog.as_ref() == Some(&current) {

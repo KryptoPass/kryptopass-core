@@ -9,7 +9,6 @@ use super::item::{Item, ItemEdit, NewItem};
 use super::record::{ItemMeta, ItemRecord, ItemState, VersionId};
 use super::store::{Base, Change, LinkChange, Parents, PutItem};
 use super::{Cipher, Store, Vault, logged, next_revision};
-use crate::EntryIconAsset;
 use crate::domain::item::{ItemContent, decode_item, encode_item_with};
 use crate::domain::{Folder, FolderId, SecretId, SecretLink, SecretLinkError};
 use crate::util::{clean_line, unix_millis};
@@ -54,11 +53,6 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         logged("list_links", self.store.links().map_err(Into::into))
     }
 
-    /// The image of a picture icon, for display.
-    pub fn icon_asset(&self, id: uuid::Uuid) -> Result<Option<EntryIconAsset>, VaultError> {
-        logged("icon_asset", self.store.icon_asset(id).map_err(Into::into))
-    }
-
     /// Deletes an item for good, only if it is still at revision `base`.
     pub fn remove_item(&mut self, id: SecretId, base: u64) -> Result<(), VaultError> {
         logged("remove_item", self.try_remove_item(id, base))
@@ -98,7 +92,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         if link.is_some() {
             self.check_link(id, false, link)?;
         }
-        let (icon, icon_asset) = icon::resolve(Some(icon_choice), None, true, || {
+        let icon = icon::resolve(Some(icon_choice), None, true, || {
             Ok(icon::automatic(&content, template))
         })?;
         let ciphertext = self.cipher.encrypt(plaintext.as_slice(), &recipients)?;
@@ -128,7 +122,6 @@ impl<S: Store, C: Cipher> Vault<S, C> {
             base: Base::New,
             parents: Parents::Head,
             now_millis: unix_millis(),
-            icon_asset,
             link: link.map_or(LinkChange::Keep, |target| LinkChange::Set(Some(target))),
         })))?;
         tracing::debug!(
@@ -223,7 +216,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
             None => None,
         };
 
-        let (icon, icon_asset) = match &resealed {
+        let icon = match &resealed {
             Some((_, content, template)) => {
                 icon::resolve(icon_choice, meta.state.icon.as_ref(), true, || {
                     Ok(icon::automatic(content, template))
@@ -262,7 +255,6 @@ impl<S: Store, C: Cipher> Vault<S, C> {
             base: Base::Revision(base),
             parents,
             now_millis: unix_millis(),
-            icon_asset,
             link,
         })))?;
         // Read back: the store decides whether the item is still in conflict.

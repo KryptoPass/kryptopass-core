@@ -8,19 +8,19 @@ use kryptopass_core::vault::{
     AppendItem, Base, Hlc, IndexedVersion, ItemState, LinkChange, OpenedState, Parents, PutItem,
     StoreError, Summary, VersionId,
 };
-use kryptopass_core::{EntryIcon, FolderId, RecipientSet, SecretId};
+use kryptopass_core::{FolderId, RecipientSet, SecretId};
 use kryptopass_identity::DeviceIdentity;
-use kryptopass_index::{IconText, ItemText, OpenIndex};
+use kryptopass_index::{ItemText, OpenIndex};
 use kryptopass_sync::{
     Clock, Deletion, DeletionDraft, Digest, Fingerprint, Parent, RecordKind, Version, VersionDraft,
     blob_hash,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{bump_revision, check_ciphertext, collect_garbage, links, store_icon_asset};
+use super::{bump_revision, check_ciphertext, collect_garbage, links};
 use crate::convert::{
     SqlResult, StoreResult, clock, clock_params, corrupt, fingerprint_bytes, fingerprint_text,
-    icon_parts, id_bytes, id_from_bytes, item_id, revision, revision_param, text, version_id,
+    icon_text, id_bytes, id_from_bytes, item_id, revision, revision_param, text, version_id,
 };
 use crate::{graph, read};
 use kryptopass_core::util::{has_control_characters, is_clean_line, unix_millis};
@@ -42,13 +42,11 @@ pub(super) fn put(
         base,
         parents,
         now_millis,
-        icon_asset,
         link,
     } = put;
     let meta = record.meta;
     check_title(&meta.state)?;
     check_ciphertext(&record.ciphertext)?;
-    store_icon_asset(connection, meta.state.icon.as_ref(), icon_asset.as_ref())?;
     match base {
         Base::New => {
             if meta.revision != 0 {
@@ -166,7 +164,6 @@ pub(super) fn create_imported(
             base: Base::New,
             parents: Parents::Head,
             now_millis: written_millis,
-            icon_asset: None,
             link: LinkChange::Keep,
         },
     )?;
@@ -189,7 +186,6 @@ pub(super) fn create_imported(
                 base: Base::Revision(base),
                 parents: Parents::Head,
                 now_millis: written_millis,
-                icon_asset: None,
                 link: LinkChange::Keep,
             },
         )?;
@@ -259,7 +255,7 @@ pub(super) fn sign_deletion(
 }
 
 /// Deletes every version of a record with its index, item row and link.
-/// Blobs and icon images are collected by the caller once the change is done.
+/// Blobs are collected by the caller once the change is done.
 pub(crate) fn purge_record(connection: &Connection, record: &str) -> StoreResult<()> {
     if let Ok(id) = item_id(record)
         && let Some(other) = read::link_of(connection, id)?
@@ -542,23 +538,20 @@ struct IndexColumns {
     folder: Option<String>,
     favorite: bool,
     trashed: bool,
-    image: Option<String>,
     text: ItemText,
 }
 
 impl IndexColumns {
     fn from_state(connection: &Connection, state: &ItemState) -> StoreResult<Self> {
-        let (image, icon) = known_icon(connection, state.icon.as_ref())?;
         Ok(Self {
             wanted_folder: state.folder.map(|folder| text(folder.0)),
             folder: known_folder(connection, state.folder)?,
             favorite: state.favorite,
             trashed: state.trashed,
-            image,
             text: ItemText {
                 title: state.title.clone(),
                 template: state.template.as_str().to_owned(),
-                icon,
+                icon: icon_text(state.icon.as_ref()),
                 summary: None,
             },
         })
@@ -581,42 +574,17 @@ fn known_folder(connection: &Connection, folder: Option<FolderId>) -> StoreResul
     Ok(known.then_some(folder))
 }
 
-/// An icon as its image column or its name in the index. An image not stored
-/// here goes to the index, so it is neither shown nor lost.
-fn known_icon(
-    connection: &Connection,
-    icon: Option<&EntryIcon>,
-) -> StoreResult<(Option<String>, Option<IconText>)> {
-    let (Some(image), _) = icon_parts(icon) else {
-        return Ok(icon_parts(icon));
-    };
-    let known: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM entry_icon_assets WHERE id = ?1)",
-            [&image],
-            |row| row.get(0),
-        )
-        .sql()?;
-    Ok(if known {
-        (Some(image), None)
-    } else {
-        (None, Some(IconText::Image(image)))
-    })
-}
-
 /// The columns of a received state.
 fn received_columns(connection: &Connection, state: OpenedState) -> StoreResult<IndexColumns> {
-    let (image, icon) = known_icon(connection, state.icon.as_ref())?;
     Ok(IndexColumns {
         wanted_folder: state.folder.map(|folder| text(folder.0)),
         folder: known_folder(connection, state.folder)?,
         favorite: state.favorite,
         trashed: state.trashed,
-        image,
         text: ItemText {
             title: display_title(&state.title),
             template: state.template.as_str().to_owned(),
-            icon,
+            icon: icon_text(state.icon.as_ref()),
             summary: None,
         },
     })
@@ -660,15 +628,14 @@ fn insert_index(
 ) -> StoreResult<()> {
     connection
         .execute(
-            "INSERT INTO item_index(version_id, wanted_folder, folder_id, favorite, trashed, \
-                 icon_asset_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO item_index(version_id, wanted_folder, folder_id, favorite, trashed) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 text(version.0),
                 columns.wanted_folder,
                 columns.folder,
                 columns.favorite,
                 columns.trashed,
-                columns.image,
             ],
         )
         .sql()?;

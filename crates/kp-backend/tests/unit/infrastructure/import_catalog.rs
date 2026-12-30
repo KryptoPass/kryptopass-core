@@ -98,7 +98,10 @@ fn catalog(importers: impl IntoIterator<Item = SyntheticImporter>) -> Result<Vec
     for importer in importers {
         registry.register(Box::new(importer))?;
     }
-    Ok(serde_json::from_str(&super::json_for_registry(&registry)?)?)
+    Ok(serde_json::from_str(&super::json_for_registry(
+        &registry,
+        |host| format!("icon:{host}"),
+    )?)?)
 }
 
 /// The test runs without a translator, so texts are the English source.

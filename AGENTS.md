@@ -9,9 +9,8 @@ ejecuta: cifrado, persistencia, autorización de lectura e invalidación.
 
 `kp-backend` es lo que salió de `kp-desktop` tal cual. Mientras devuelva textos
 para personas, la UI instala al arrancar su traductor
-(`i18n::set_translator`) y el normalizador de iconos
-(`infrastructure::entry_icons::set_icon_normalizer`). El objetivo es que
-devuelva resultados tipados y que esos enganches desaparezcan.
+(`i18n::set_translator`). El objetivo es que devuelva resultados tipados y que
+ese enganche desaparezca.
 
 Android (`../kryptopass-android`) es un igual de Desktop, no su cliente. El
 formato común está en `../kryptopass-desktop/docs/sin-revisar/sync/contrato.md`:
@@ -91,8 +90,7 @@ Antes de añadir o cambiar un importador en `kp-import`, lee
   con bibliotecas estándar, nunca implementados a mano.
 - Solo OpenPGP cifra y descifra lo que se guarda. Prohibido el envelope encryption: ninguna clave
   propia, ni al azar ni derivada con hash, HMAC o HKDF, aunque vaya dentro de un mensaje OpenPGP.
-  Muchas cosas pequeñas van juntas en un mensaje. `kp-icon-cache` lo incumple y la sustituye
-  `kp-icons`.
+  Muchas cosas pequeñas van juntas en un mensaje, como los iconos en `kp-icons`.
 - OpenPGP vive en `kp-openpgp`: el motor en `backends/` (hoy solo `gpgme`), lo
   propio de cada sistema en `platform/`. Ninguna crate nueva depende de `gpgme`;
   `kp-backend/src/infrastructure/openpgp.rs` se mueve en la Fase 1b. Plan:

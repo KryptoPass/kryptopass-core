@@ -38,6 +38,8 @@ pub const MAX_FRAGMENT_SIZE: usize = 48 * 1024;
 pub const MAX_TRANSFER_SIZE: usize = 8 * 1024 * 1024;
 /// Maximum fragments in one transfer.
 pub const MAX_FRAGMENT_COUNT: usize = 256;
+/// Most pieces of one message with icons.
+pub const MAX_ICONS_PARTS: u32 = 2048;
 /// Maximum simultaneous transfer assemblies.
 pub const MAX_ACTIVE_TRANSFERS: usize = 2;
 /// Maximum declared bytes reserved by simultaneous assemblies.
@@ -216,6 +218,8 @@ pub enum MessagePayload {
     FillResponse(proto::FillResponse),
     /// The browser no longer waits.
     FillCancel(proto::FillCancel),
+    /// A piece of an encrypted message with icons.
+    IconsPart(proto::IconsPart),
 }
 
 impl MessagePayload {
@@ -258,6 +262,7 @@ impl MessagePayload {
             Self::FillRequest(message) => message.encode_to_vec(),
             Self::FillResponse(message) => message.encode_to_vec(),
             Self::FillCancel(message) => message.encode_to_vec(),
+            Self::IconsPart(message) => message.encode_to_vec(),
         }
     }
 }
@@ -297,6 +302,7 @@ impl fmt::Debug for MessagePayload {
             Self::FillRequest(_) => "FillRequest",
             Self::FillResponse(_) => "FillResponse",
             Self::FillCancel(_) => "FillCancel",
+            Self::IconsPart(_) => "IconsPart",
         };
         f.write_str(name)
     }
@@ -582,7 +588,7 @@ pub fn channel_for_type(type_value: i32) -> Result<Channel, ProtocolError> {
     match Type::try_from(type_value)
         .map_err(|_| ProtocolError::UnknownMessageType { value: type_value })?
     {
-        Type::SyncChunk | Type::SyntheticKeyChunk => Ok(Channel::Data),
+        Type::SyncChunk | Type::SyntheticKeyChunk | Type::IconsPart => Ok(Channel::Data),
         Type::Unspecified => Err(ProtocolError::UnknownMessageType { value: type_value }),
         _ => Ok(Channel::Control),
     }
@@ -649,6 +655,7 @@ fn message_type_name(message_type: proto::MessageType) -> &'static str {
         Type::FillRequest => "FillRequest",
         Type::FillResponse => "FillResponse",
         Type::FillCancel => "FillCancel",
+        Type::IconsPart => "IconsPart",
     }
 }
 
@@ -763,6 +770,7 @@ fn decode_payload(type_value: i32, bytes: &[u8]) -> Result<MessagePayload, Proto
         Type::FillRequest => decode!(proto::FillRequest, FillRequest, validate_fill_request),
         Type::FillResponse => decode!(proto::FillResponse, FillResponse, validate_fill_response),
         Type::FillCancel => decode!(proto::FillCancel, FillCancel, validate_fill_cancel),
+        Type::IconsPart => decode!(proto::IconsPart, IconsPart, validate_icons_part),
     })
 }
 
@@ -777,7 +785,9 @@ fn preflight_payload(type_value: i32, payload: &[u8]) -> Result<(), ProtocolErro
     };
     let is_chunk = matches!(
         proto::MessageType::try_from(type_value),
-        Ok(proto::MessageType::SyncChunk | proto::MessageType::SyntheticKeyChunk)
+        Ok(proto::MessageType::SyncChunk
+            | proto::MessageType::SyntheticKeyChunk
+            | proto::MessageType::IconsPart)
     );
     let mut offset = 0usize;
     let mut repeated_count = 0usize;
@@ -996,6 +1006,11 @@ fn validate_session_hello(value: &proto::SessionHello) -> Result<(), ProtocolErr
     if value.fill_version > 1 {
         return Err(ProtocolError::InvalidField {
             field: "fill_version",
+        });
+    }
+    if value.icons_version > 1 {
+        return Err(ProtocolError::InvalidField {
+            field: "icons_version",
         });
     }
     if value.reconnect_port > u32::from(u16::MAX) {
@@ -1322,6 +1337,27 @@ fn validate_sync_chunk(value: &proto::SyncChunk) -> Result<(), ProtocolError> {
         &value.sha256_digest,
         &value.data,
     )
+}
+
+fn validate_icons_part(value: &proto::IconsPart) -> Result<(), ProtocolError> {
+    if !matches!(
+        proto::IconsKind::try_from(value.kind),
+        Ok(proto::IconsKind::Request | proto::IconsKind::Answer)
+    ) {
+        return Err(ProtocolError::InvalidField { field: "kind" });
+    }
+    if !matches!(value.key.len(), 20 | 32) {
+        return Err(ProtocolError::InvalidField { field: "key" });
+    }
+    if value.part_count == 0
+        || value.part_count > MAX_ICONS_PARTS
+        || value.part_index >= value.part_count
+        || value.data.is_empty()
+        || value.data.len() > MAX_FRAGMENT_SIZE
+    {
+        return Err(ProtocolError::InvalidFragment);
+    }
+    Ok(())
 }
 
 fn validate_sync_commit(value: &proto::SyncCommit) -> Result<(), ProtocolError> {

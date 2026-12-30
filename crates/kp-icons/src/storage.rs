@@ -15,10 +15,10 @@ pub trait Storage: Send + Sync {
     fn read(&self, key: &KeyId) -> Result<Vec<StoredBlob>, StorageError>;
 
     /// Adds a small one. It is on disk when this returns.
-    fn add(&self, blob: &Sealed) -> Result<(), StorageError>;
+    fn add(&self, blob: &Sealed) -> Result<BlobId, StorageError>;
 
     /// Puts the new pack and takes away the blobs it already has, all or nothing.
-    fn replace(&self, pack: &Sealed, joined: &[BlobId]) -> Result<(), StorageError>;
+    fn replace(&self, pack: &Sealed, joined: &[BlobId]) -> Result<BlobId, StorageError>;
 }
 
 /// OpenPGP. Encrypting takes the public key and never asks the person.

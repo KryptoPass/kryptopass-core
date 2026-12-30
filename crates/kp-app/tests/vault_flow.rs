@@ -20,8 +20,8 @@ use kryptopass_core::vault::{
     VaultError,
 };
 use kryptopass_core::{
-    DiffTarget, EntryIcon, EntryIconAsset, FieldValue, FolderAppearance, FolderId, ItemContent,
-    KeyFingerprint, RecipientSet, SecretId, SensitiveText, Side,
+    DiffTarget, EntryIcon, FieldValue, FolderAppearance, FolderId, ItemContent, KeyFingerprint,
+    RecipientSet, SecretId, SensitiveText, Side,
 };
 use kryptopass_identity::{DeviceId, DeviceIdentity};
 use kryptopass_import::{Entry, EntryContent, ImportLimits, ImportedEntries, LoginEntry};
@@ -1097,7 +1097,6 @@ fn a_backup_holding_only_the_signed_objects_lists_its_names_once_opened() {
              DELETE FROM item_index;
              DELETE FROM folder_index;
              DELETE FROM sealed_index;
-             DELETE FROM entry_icon_assets;
              DELETE FROM key_settings;",
         )
         .unwrap();
@@ -1302,16 +1301,9 @@ fn an_edit_keeps_the_folder_and_the_picture_this_device_does_not_have() {
     let mut session = first.session();
     seal_folders_to(&mut session, &work);
     let folder = add_folder(&mut session, "Trabajo", None);
-    let picture = EntryIconAsset {
-        id: uuid::Uuid::new_v4(),
-        png: vec![
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 11, 73, 68, 65, 84, 120, 156, 99, 96, 0, 2,
-            0, 0, 5, 0, 1, 122, 94, 171, 63, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-        ],
-    };
-    let icon = Some(EntryIcon::Image {
-        asset_id: picture.id,
+    let picture = "ab".repeat(32);
+    let icon = Some(EntryIcon::Custom {
+        image: picture.clone(),
     });
     let id = first.create(&mut session, "Correo", &[("password", "uno")]);
     session
@@ -1319,7 +1311,7 @@ fn an_edit_keeps_the_folder_and_the_picture_this_device_does_not_have() {
         .update_item(
             ItemEdit::new(id, 0)
                 .folder(Some(folder))
-                .icon(IconChoice::Image(picture)),
+                .icon(IconChoice::Custom(picture)),
         )
         .unwrap();
     exchange(&first, &second);

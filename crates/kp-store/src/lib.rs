@@ -13,6 +13,7 @@ pub mod aliases;
 mod convert;
 mod filesystem;
 mod graph;
+mod icons;
 mod open;
 mod read;
 mod schema;
@@ -24,9 +25,7 @@ use kryptopass_core::vault::{
     Change, IndexDraft, ItemMeta, ItemRecord, ItemVersion, KeySettings, OpaqueItem, Recoverable,
     SealedVersion, Store, StoreError, Summary, VersionId, VersionInfo,
 };
-use kryptopass_core::{
-    EntryIconAsset, Folder, FolderId, KeyFingerprint, RecipientSet, SecretId, SecretLink,
-};
+use kryptopass_core::{Folder, FolderId, KeyFingerprint, RecipientSet, SecretId, SecretLink};
 use kryptopass_identity::DeviceIdentity;
 use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
@@ -34,6 +33,7 @@ use std::sync::Arc;
 
 use convert::{SqlResult, StoreResult};
 
+pub use icons::IconTable;
 pub use kryptopass_core::util::MAX_CIPHERTEXT_BYTES;
 pub use kryptopass_index::OpenIndex;
 
@@ -108,10 +108,6 @@ impl Store for SqliteStore {
 
     fn link_of(&self, id: SecretId) -> Result<Option<SecretId>, StoreError> {
         self.read(|connection| read::link_of(connection, id))
-    }
-
-    fn icon_asset(&self, id: uuid::Uuid) -> Result<Option<EntryIconAsset>, StoreError> {
-        self.read(|connection| read::icon_asset(connection, id))
     }
 
     fn heads(&self, id: SecretId) -> Result<Vec<VersionInfo>, StoreError> {

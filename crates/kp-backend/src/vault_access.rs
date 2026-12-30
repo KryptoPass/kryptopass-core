@@ -11,12 +11,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use kryptopass_app::{AppVault, KeyringTrust, VaultSession};
+use kryptopass_core::KeyFingerprint;
 use kryptopass_core::vault::TemplateRegistry;
 use kryptopass_identity::{DeviceId, DeviceIdentity};
 use kryptopass_openpgp::Keyring;
 use kryptopass_store::{OpenIndex, SqliteStore};
 use kryptopass_sync::{Fingerprint, Statements, SyncStore};
-use zeroize::Zeroizing;
 
 use crate::storage::paths;
 
@@ -145,24 +145,23 @@ pub fn open_index() -> Result<()> {
     Ok(())
 }
 
-/// The key of the active vault's icon cache; `None` while it is locked.
-pub fn icon_cache_key() -> Option<Zeroizing<[u8; 32]>> {
-    let index = INDEX
+fn active_index() -> Option<Arc<OpenIndex>> {
+    INDEX
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .map(|(_, index)| Arc::clone(index))?;
-    index.icon_cache_key()
+        .map(|(_, index)| Arc::clone(index))
 }
 
-/// Saves pending changes and wipes the names from memory.
+/// The keys of this device that opened the active vault; none while it is locked.
+pub(crate) fn open_keys() -> Vec<KeyFingerprint> {
+    active_index().map_or_else(Vec::new, |index| index.loaded_keys())
+}
+
+/// Saves pending changes and wipes the names and the icons from memory.
 pub fn close_index() {
-    let active = INDEX
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .map(|(_, index)| Arc::clone(index));
-    if let Some(index) = active {
+    crate::icons::close();
+    if let Some(index) = active_index() {
         save_index(&index);
         index.close();
     }
@@ -179,7 +178,6 @@ pub fn open_session() -> Result<VaultSession> {
     if let Some(active) = paths::active_vault_path(app_id())? {
         anyhow::ensure!(active.exists(), "the active vault no longer exists");
     }
-    crate::infrastructure::entry_icons::bind_store(&path);
     let index = index_of(&path);
     VaultSession::open_shared(
         path,

@@ -7,17 +7,19 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kp_icons::{CleanImage, Color, IconRef, Kind};
 use kryptopass_app::{AppVault, Candidate};
 use kryptopass_bus::{
     FillAccount, FillField, FillValues, ICON_KIND_RASTER, ICON_KIND_THEME, Icon, Item,
-    KeptPassword, KnownLogin, SearchOptions, TypedLogin, UserWanted, VaultError,
+    KeptPassword, KnownLogin, MAX_ICON_DIMENSION, SearchOptions, TypedLogin, UserWanted,
+    VaultError,
 };
 use kryptopass_core::vault::ItemMeta;
 use kryptopass_core::{EntryIcon, FolderId, SecretId, SensitiveText};
 use kryptopass_sites::{Closeness, Page, saved_address, saved_origin};
 use zeroize::Zeroizing;
 
-use crate::infrastructure::entry_icons;
+use crate::icons;
 use crate::opened_logins::{self, OpenedLogin};
 use crate::password_history;
 use crate::saved_logins;
@@ -77,69 +79,73 @@ fn fallback_theme_name(vault: &AppVault, meta: &ItemMeta) -> String {
         .unwrap_or_else(|_| "org.kryptopass.desktop".to_owned())
 }
 
-fn favicon_key(host: &str, stamp: u64) -> String {
-    format!("raster:favicon:{host}:{stamp:x}")
+/// The image of an item and the key that names it, if it is here. One that is
+/// lacking or expired comes meanwhile.
+fn image_of(meta: &ItemMeta) -> Option<(String, CleanImage)> {
+    let icon = icons::reference(meta.state.icon.as_ref()?)?;
+    let image = icons::handle()?.get(&icon, Kind::Normal)?;
+    let name = match &icon {
+        IconRef::Site(host) => format!("site:{}", host.as_str()),
+        IconRef::Custom(_) => match &meta.state.icon {
+            Some(EntryIcon::Custom { image }) => format!("custom:{image}"),
+            _ => return None,
+        },
+    };
+    let revision = icons::revision(&icon);
+    Some((format!("raster:{name}:{revision:x}"), image))
 }
 
 fn icon_key_for(vault: &AppVault, meta: &ItemMeta) -> String {
-    match meta.state.icon.as_ref() {
-        Some(EntryIcon::Theme { name }) => format!("theme:{name}"),
-        Some(EntryIcon::Image { asset_id }) => format!("raster:image:{asset_id}"),
-        Some(EntryIcon::Favicon { host }) => match entry_icons::cached_favicon_stamp(host) {
-            Some(stamp) => favicon_key(host, stamp),
-            None => format!("theme:{}", fallback_theme_name(vault, meta)),
-        },
-        None => format!("theme:{}", fallback_theme_name(vault, meta)),
-    }
+    image_of(meta).map_or_else(
+        || format!("theme:{}", fallback_theme_name(vault, meta)),
+        |(key, _)| key,
+    )
 }
 
-fn theme_icon(key: String, name: &str) -> Icon {
+fn theme_icon(vault: &AppVault, meta: &ItemMeta) -> Icon {
+    let name = fallback_theme_name(vault, meta);
     Icon {
-        key,
+        key: format!("theme:{name}"),
         kind: ICON_KIND_THEME.to_owned(),
-        name: name.to_owned(),
+        name,
         ..Icon::default()
     }
 }
 
-fn fallback_icon(vault: &AppVault, meta: &ItemMeta) -> Icon {
-    let name = fallback_theme_name(vault, meta);
-    theme_icon(format!("theme:{name}"), &name)
-}
-
-fn raster_icon(key: &str, png: &[u8]) -> Option<Icon> {
-    let raster = entry_icons::rasterize_icon(png)?;
-    Some(Icon {
-        key: key.to_owned(),
-        kind: ICON_KIND_RASTER.to_owned(),
-        name: String::new(),
-        width: raster.width,
-        height: raster.height,
-        row_stride: raster.width.checked_mul(4)?,
-        rgba: raster.rgba,
-    })
-}
+/// Seen on a light and on a dark background: who asks does not say which it has.
+const TEXT_ON_ANY: Color = Color {
+    red: 0x7f,
+    green: 0x8c,
+    blue: 0x8d,
+};
 
 fn resolve_icon(vault: &AppVault, meta: &ItemMeta) -> Icon {
-    match meta.state.icon.as_ref() {
-        Some(EntryIcon::Theme { name }) => theme_icon(format!("theme:{name}"), name),
-        Some(EntryIcon::Image { asset_id }) => {
-            let key = format!("raster:image:{asset_id}");
-            vault
-                .icon_asset(*asset_id)
-                .ok()
-                .flatten()
-                .and_then(|asset| raster_icon(&key, &asset.png))
-                .unwrap_or_else(|| fallback_icon(vault, meta))
+    let Some((key, image)) = image_of(meta) else {
+        return theme_icon(vault, meta);
+    };
+    let mut pixels = image.draw(MAX_ICON_DIMENSION, TEXT_ON_ANY);
+    unmultiply(&mut pixels.rgba);
+    Icon {
+        key,
+        kind: ICON_KIND_RASTER.to_owned(),
+        name: String::new(),
+        width: pixels.width,
+        height: pixels.height,
+        row_stride: pixels.width * 4,
+        rgba: pixels.rgba,
+    }
+}
+
+/// The bus carries the colors as they are, not multiplied by the alpha.
+fn unmultiply(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 0 || alpha == 255 {
+            continue;
         }
-        Some(EntryIcon::Favicon { host }) => {
-            let stamp = entry_icons::cached_favicon_stamp(host);
-            stamp
-                .zip(entry_icons::cached_favicon_png(host))
-                .and_then(|(stamp, png)| raster_icon(&favicon_key(host, stamp), &png))
-                .unwrap_or_else(|| fallback_icon(vault, meta))
+        for color in &mut pixel[..3] {
+            *color = ((u32::from(*color) * 255 + alpha / 2) / alpha).min(255) as u8;
         }
-        None => fallback_icon(vault, meta),
     }
 }
 

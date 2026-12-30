@@ -25,6 +25,7 @@ mod close;
 mod directory;
 mod handle;
 mod hello;
+mod icons;
 mod outbound;
 mod rate_limit;
 mod session;
@@ -35,6 +36,7 @@ use close::*;
 pub use directory::*;
 pub use handle::*;
 use hello::*;
+pub use icons::{IconExchange, IconFuture, SealedIcons};
 use outbound::*;
 use rate_limit::*;
 use session::*;
@@ -126,6 +128,7 @@ pub struct SyncSessionBinding {
     key_trust: Box<dyn KeyTrust + Send>,
     keys: Vec<Fingerprint>,
     automatic_rounds: bool,
+    icons: Option<Arc<dyn IconExchange>>,
 }
 
 impl SyncSessionBinding {
@@ -142,6 +145,7 @@ impl SyncSessionBinding {
             key_trust,
             keys,
             automatic_rounds: false,
+            icons: None,
         }
     }
 
@@ -150,6 +154,13 @@ impl SyncSessionBinding {
     #[must_use]
     pub fn with_automatic_rounds(mut self) -> Self {
         self.automatic_rounds = true;
+        self
+    }
+
+    /// Exchanges icons too, for the same keys, with a peer that also does.
+    #[must_use]
+    pub fn with_icons(mut self, icons: Arc<dyn IconExchange>) -> Self {
+        self.icons = Some(icons);
         self
     }
 }

@@ -163,6 +163,10 @@ fn start_session_internal<T: PeerTransport + 'static>(
                 .as_ref()
                 .is_some_and(|binding| binding.automatic_rounds),
         );
+        let icons = sync_binding.as_ref().and_then(|binding| {
+            let icons = binding.icons.as_ref().map(Arc::clone)?;
+            Some((icons, binding.keys.clone()))
+        });
         let hello_context = SessionHelloContext {
             local_device_id,
             options,
@@ -170,6 +174,11 @@ fn start_session_internal<T: PeerTransport + 'static>(
             sync_rounds_version: local_sync_rounds_version,
             synthetic_key_transfer_version: if synthetic_key_transfer {
                 KEY_TRANSFER_VERSION
+            } else {
+                0
+            },
+            icons_version: if icons.is_some() {
+                icons::ICONS_VERSION
             } else {
                 0
             },
@@ -192,6 +201,7 @@ fn start_session_internal<T: PeerTransport + 'static>(
                 synthetic_key_transfer_version: remote_synthetic_version,
                 vault_keys_version: remote_vault_keys_version,
                 approval_version: remote_approval_version,
+                icons_version: remote_icons_version,
                 key_transfer_unavailable_reason: remote_key_transfer_unavailable_reason,
                 device_name: remote_device_name,
             }) if owner_directory.session_is_current(&expected_peer, generation) => {
@@ -282,6 +292,9 @@ fn start_session_internal<T: PeerTransport + 'static>(
                         generation,
                         SyncRuntime {
                             worker: sync_worker,
+                            icons: icons.filter(|_| {
+                                sync_enabled && remote_icons_version == icons::ICONS_VERSION
+                            }),
                             round_requests: task_sync_round,
                             progress: sync_progress_tx.clone(),
                             accepts_vault_keys: remote_vault_keys_version == VAULT_KEYS_VERSION,

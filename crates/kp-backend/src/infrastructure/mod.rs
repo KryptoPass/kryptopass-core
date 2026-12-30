@@ -1,7 +1,6 @@
 //! Adapters for operating-system cryptography and UI resources.
 
 pub mod approvals;
-pub mod entry_icons;
 pub mod openpgp;
 
 pub use openpgp::{AccessProven, GnuPgOpenPgp, PromptDismissed};

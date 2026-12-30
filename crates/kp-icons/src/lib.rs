@@ -6,9 +6,8 @@
 //! The application opens an [`Icons`] with the vault and drops it to lock. Every
 //! other part of it holds an [`IconsHandle`].
 
-// Not `forbid`: the bridge to Qt will need it in its own module.
+// Not `forbid`: the bridge to Qt needs it in its own module.
 #![deny(unsafe_code)]
-#![expect(dead_code, unused_variables, reason = "no function has a body yet")]
 
 mod clean;
 mod config;
@@ -30,5 +29,7 @@ pub use config::{
 pub use draw::{Color, Pixels};
 pub use exchange::ExchangeError;
 pub use icon::{Host, IconRef, ImageId, InvalidHost, KeyId, Kind, Timestamp, Usage};
+#[cfg(feature = "qt")]
+pub use qt::{address, install};
 pub use service::{AddError, Icons, IconsHandle, Observer, Parts};
 pub use storage::{BlobId, Seal, SealError, Sealed, Storage, StorageError, StoredBlob};

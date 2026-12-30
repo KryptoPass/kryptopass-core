@@ -60,9 +60,8 @@ struct Envelope {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 enum IconDoc {
-    Theme(String),
-    Image(Uuid),
-    Favicon(String),
+    Site(String),
+    Custom(String),
 }
 
 /// The plaintext of a state, ready to encrypt.
@@ -75,9 +74,8 @@ pub fn seal_state(state: &ItemState) -> Result<SensitiveBytes, VaultError> {
         trashed: state.trashed,
         template: state.template.clone(),
         icon: state.icon.as_ref().map(|icon| match icon {
-            EntryIcon::Theme { name } => IconDoc::Theme(name.clone()),
-            EntryIcon::Image { asset_id } => IconDoc::Image(*asset_id),
-            EntryIcon::Favicon { host } => IconDoc::Favicon(host.clone()),
+            EntryIcon::Site { host } => IconDoc::Site(host.clone()),
+            EntryIcon::Custom { image } => IconDoc::Custom(image.clone()),
         }),
     };
     let mut bytes = SensitiveBytes::new();
@@ -98,9 +96,8 @@ pub fn open_state(plaintext: &[u8]) -> Result<OpenedState, VaultError> {
         return Err(VaultError::TemplateTooNew);
     }
     let icon = envelope.icon.map(|icon| match icon {
-        IconDoc::Theme(name) => EntryIcon::Theme { name },
-        IconDoc::Image(asset_id) => EntryIcon::Image { asset_id },
-        IconDoc::Favicon(host) => EntryIcon::Favicon { host },
+        IconDoc::Site(host) => EntryIcon::Site { host },
+        IconDoc::Custom(image) => EntryIcon::Custom { image },
     });
     if icon.as_ref().is_some_and(|icon| icon.validate().is_err()) {
         return Err(VaultError::CorruptContent);

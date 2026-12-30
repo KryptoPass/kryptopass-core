@@ -2,13 +2,17 @@
 
 use super::*;
 
+mod icons;
 mod key_transfer;
 mod sync;
 
+use icons::{IconEvent, IconLink};
 use sync::SyncLink;
 
 pub(crate) struct SyncRuntime {
     pub(crate) worker: Option<SyncWorker>,
+    /// The icons and the keys they are exchanged for, when both sides do it.
+    pub(crate) icons: Option<(Arc<dyn IconExchange>, Vec<Fingerprint>)>,
     /// Notified by [`SessionHandle::request_sync_round`].
     pub(crate) round_requests: Arc<tokio::sync::Notify>,
     pub(crate) progress: watch::Sender<Option<SyncProgress>>,
@@ -100,6 +104,7 @@ struct Connected<'a, T: PeerTransport> {
     data_rate: DataRateLimiter,
     sync_rate: DataRateLimiter,
     sync: SyncLink,
+    icons: Option<IconLink>,
     synthetic: SyntheticRuntime,
     approvals: approvals::ApprovalRuntime,
     /// The peer advertised `VaultKeys` support, so it may send that message.
@@ -118,6 +123,7 @@ pub(crate) async fn run_connected_session<T: PeerTransport>(
 ) -> SessionExit {
     let SyncRuntime {
         worker,
+        icons,
         round_requests,
         progress,
         synthetic,
@@ -139,6 +145,7 @@ pub(crate) async fn run_connected_session<T: PeerTransport>(
         data_rate: DataRateLimiter::default(),
         sync_rate: DataRateLimiter::default(),
         sync: SyncLink::new(worker, progress),
+        icons: icons.map(|(icons, keys)| IconLink::new(icons, keys)),
         synthetic,
         approvals,
         accepts_vault_keys,
@@ -256,6 +263,7 @@ impl<T: PeerTransport> Connected<'_, T> {
             output = receive_sync_worker_output(&mut self.sync.worker), if self.sync.worker.is_some() => {
                 SelectedSessionEvent::SyncOutput(output)
             },
+            event = IconLink::next(&mut self.icons) => SelectedSessionEvent::Icons(event),
             () = sleep_until(self.keepalive.next_ping_at), if self.keepalive.outstanding.is_none() => SelectedSessionEvent::PingDue,
             () = sleep_until(ping_deadline), if self.keepalive.outstanding.is_some() => SelectedSessionEvent::PingTimeout,
             () = tokio::time::sleep(Duration::from_millis(1)), if self.sync.pending_input.is_some() => SelectedSessionEvent::RetrySyncInput,
@@ -312,6 +320,7 @@ impl<T: PeerTransport> Connected<'_, T> {
             SelectedSessionEvent::PingDue => self.send_ping().await,
             SelectedSessionEvent::PingTimeout => Err(failed(SessionFailure::PingTimeout)),
             SelectedSessionEvent::SyncOutput(output) => self.on_sync_output(output).await,
+            SelectedSessionEvent::Icons(event) => self.on_icon_event(event).await,
             SelectedSessionEvent::Message(Err(error)) => Err(failed(classify_pairing_error(error))),
             SelectedSessionEvent::Message(Ok(message)) => self.on_message(message).await,
         }
@@ -506,12 +515,16 @@ impl<T: PeerTransport> Connected<'_, T> {
             (proto::MessageType::SyncChunk, payload) if channel == Channel::Data => {
                 self.sync.forward(proto::MessageType::SyncChunk, payload)
             }
+            (proto::MessageType::IconsPart, MessagePayload::IconsPart(part)) => {
+                self.on_icons_part(part)
+            }
             _ => Err(failed(SessionFailure::Protocol)),
         }
     }
 }
 
 enum SelectedSessionEvent {
+    Icons(IconEvent),
     Approval(Option<approvals::ApprovalCommand>),
     ApprovalExpiry,
     SyncRoundRequested,

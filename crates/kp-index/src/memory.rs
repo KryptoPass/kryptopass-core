@@ -6,7 +6,6 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use kryptopass_core::KeyFingerprint;
 use kryptopass_core::SensitiveBytes;
 use kryptopass_core::vault::{Summary, VersionId};
-use zeroize::Zeroizing;
 
 use crate::format::{self, FormatError};
 use crate::{FolderText, ItemText};
@@ -16,8 +15,6 @@ use crate::{FolderText, ItemText};
 pub struct Texts {
     pub items: HashMap<VersionId, ItemText>,
     pub folders: HashMap<VersionId, FolderText>,
-    /// See [`OpenIndex::icon_cache_key`].
-    pub(crate) icon_cache: Option<Zeroizing<[u8; 32]>>,
 }
 
 /// An index to encrypt, and the change it includes, for [`OpenIndex::saved`].
@@ -93,26 +90,6 @@ impl OpenIndex {
         read(&self.state().texts)
     }
 
-    /// The random key that seals this vault's icon cache, which the index
-    /// keeps so that it only exists while the vault is open. Made the first
-    /// time; `None` until some key's message was read, since that may hold it.
-    pub fn icon_cache_key(&self) -> Option<Zeroizing<[u8; 32]>> {
-        let mut state = self.state();
-        if !state.open || state.keys.is_empty() {
-            return None;
-        }
-        if let Some(key) = &state.texts.icon_cache {
-            return Some(key.clone());
-        }
-        let mut key = Zeroizing::new([0_u8; 32]);
-        getrandom::fill(key.as_mut_slice()).ok()?;
-        state.texts.icon_cache = Some(key.clone());
-        state.change += 1;
-        drop(state);
-        self.changed.notify_all();
-        Some(key)
-    }
-
     pub fn item(&self, version: VersionId) -> Option<ItemText> {
         self.read(|texts| texts.items.get(&version).cloned())
     }
@@ -166,6 +143,13 @@ impl OpenIndex {
         self.state().keys.contains_key(key)
     }
 
+    /// The keys of this device that opened the vault in this process.
+    pub fn loaded_keys(&self) -> Vec<KeyFingerprint> {
+        let mut keys: Vec<_> = self.state().keys.keys().cloned().collect();
+        keys.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        keys
+    }
+
     /// Adds the entries of `key`'s message. Entries already here stay.
     /// Returns the versions the message names.
     pub fn load(
@@ -188,15 +172,7 @@ impl OpenIndex {
             for (version, text) in read.folders {
                 state.texts.folders.entry(version).or_insert(text);
             }
-            // Every message carries the same key; one that differs is rewritten.
-            let same = match (&state.texts.icon_cache, read.icon_cache) {
-                (None, stored) => {
-                    state.texts.icon_cache = stored;
-                    true
-                }
-                (Some(held), stored) => stored.is_some_and(|stored| stored == *held),
-            };
-            let saved = same.then_some(state.change);
+            let saved = Some(state.change);
             state.keys.insert(key.clone(), saved);
         }
         Ok(named)

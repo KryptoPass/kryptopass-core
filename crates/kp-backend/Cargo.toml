@@ -13,10 +13,11 @@ name = "kryptopass_backend"
 [dependencies]
 kryptopass-sync = { package = "kp-sync", path = "../kp-sync" }
 kp-process = { path = "../kp-process" }
+kp-icons = { path = "../kp-icons" }
 kryptopass-core = { package = "kp-core", path = "../kp-core" }
 kryptopass-app = { package = "kp-app", path = "../kp-app" }
 kryptopass-store = { package = "kp-store", path = "../kp-store" }
-kryptopass-openpgp = { package = "kp-openpgp", path = "../kp-openpgp" }
+kryptopass-openpgp = { package = "kp-openpgp", path = "../kp-openpgp", features = ["icons"] }
 kryptopass-keystate = { package = "kp-keystate", path = "../kp-keystate" }
 kryptopass-search = { package = "kp-search", path = "../kp-search" }
 kryptopass-import = { package = "kp-import", path = "../kp-import" }
@@ -40,6 +41,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["serde"] }
 sha2 = "0.10"
 sha1 = "0.10"
+tokio = { version = "1", features = ["rt", "sync"] }
 tracing = "0.1"
 tracing-log = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

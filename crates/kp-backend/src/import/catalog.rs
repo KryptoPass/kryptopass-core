@@ -39,11 +39,15 @@ struct Capability {
     support: &'static str,
 }
 
-pub fn json() -> Result<String> {
-    json_for_registry(&super::registry()?)
+/// `icon_source` gives the address of the icon of a provider, by its host.
+pub fn json(icon_source: impl Fn(&str) -> String) -> Result<String> {
+    json_for_registry(&super::registry()?, icon_source)
 }
 
-fn json_for_registry(registry: &ImporterRegistry) -> Result<String> {
+fn json_for_registry(
+    registry: &ImporterRegistry,
+    icon_source: impl Fn(&str) -> String,
+) -> Result<String> {
     let descriptions: Vec<_> = registry
         .importers()
         .map(|registered| {
@@ -100,11 +104,7 @@ fn json_for_registry(registry: &ImporterRegistry) -> Result<String> {
             let icon_source = registry
                 .get(info.id)
                 .and_then(|importer| importer.website())
-                .map(|host| {
-                    crate::infrastructure::entry_icons::source_for(Some(
-                        &kryptopass_core::EntryIcon::Favicon { host: host.into() },
-                    ))
-                })
+                .map(&icon_source)
                 .unwrap_or_default();
             ImporterDescription {
                 id: info.id,

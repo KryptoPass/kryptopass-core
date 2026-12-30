@@ -12,13 +12,11 @@ use kryptopass_core::vault::{
     SealedVersion, StoreError, VersionId, VersionInfo,
 };
 use kryptopass_core::{
-    EntryIconAsset, Folder, FolderAppearance, FolderId, KeyFingerprint, MAX_ENTRY_ICON_BYTES,
-    RecipientSet, SecretId, SecretLink,
+    Folder, FolderAppearance, FolderId, KeyFingerprint, RecipientSet, SecretId, SecretLink,
 };
 use kryptopass_index::{FolderText, ItemText, OpenIndex};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use uuid::Uuid;
 
 use crate::convert::{
     self, SqlResult, StoreResult, corrupt, flag, folder_id, item_id, revision, text, version_id,
@@ -187,7 +185,7 @@ fn build_folder(
 const HEAD_COLUMNS: &str = "i.id, i.head, i.revision, \
      (SELECT COUNT(*) FROM versions h WHERE h.record_id = i.id AND NOT EXISTS \
          (SELECT 1 FROM version_parents p WHERE p.parent_id = h.id)), \
-     x.folder_id, x.favorite, x.trashed, x.icon_asset_id";
+     x.folder_id, x.favorite, x.trashed";
 
 /// Whether item `i` is shown. One whose head has a child received a version
 /// this device has not read: its row only keeps its revision, so an editor that
@@ -301,7 +299,6 @@ struct RawState {
     folder: Option<String>,
     favorite: i64,
     trashed: i64,
-    image: Option<String>,
 }
 
 fn raw_meta(row: &Row<'_>) -> rusqlite::Result<RawMeta> {
@@ -318,8 +315,8 @@ fn raw_meta(row: &Row<'_>) -> rusqlite::Result<RawMeta> {
     })
 }
 
-/// Four state columns starting at `at`: folder, favorite, trashed and icon
-/// image. `None` when the version is not indexed.
+/// Three state columns starting at `at`: folder, favorite and trashed. `None`
+/// when the version is not indexed.
 fn raw_state(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<RawState>> {
     let Some(favorite) = row.get::<_, Option<i64>>(at + 1)? else {
         return Ok(None);
@@ -328,7 +325,6 @@ fn raw_state(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<RawState>> {
         folder: row.get(at)?,
         favorite,
         trashed: row.get(at + 2)?,
-        image: row.get(at + 3)?,
     }))
 }
 
@@ -351,7 +347,7 @@ fn state(raw: RawState, text: &ItemText, recipients: RecipientSet) -> StoreResul
         title: text.title.clone(),
         template: convert::template(&text.template)?,
         recipients,
-        icon: convert::icon(raw.image.as_deref(), text.icon.as_ref())?,
+        icon: convert::icon(text.icon.as_ref())?,
         favorite: flag(raw.favorite)?,
         trashed: flag(raw.trashed)?,
     })
@@ -416,32 +412,6 @@ pub(crate) fn link_of(connection: &Connection, id: SecretId) -> StoreResult<Opti
         .transpose()
 }
 
-/// A stored icon image, bounded before it is copied and validated after.
-pub(crate) fn icon_asset(connection: &Connection, id: Uuid) -> StoreResult<Option<EntryIconAsset>> {
-    let png = connection
-        .query_row(
-            "SELECT png FROM entry_icon_assets WHERE id = ?1",
-            [text(id)],
-            |row| match row.get_ref(0)? {
-                ValueRef::Blob(bytes) if bytes.len() <= MAX_ENTRY_ICON_BYTES => {
-                    Ok(Some(bytes.to_vec()))
-                }
-                _ => Ok(None),
-            },
-        )
-        .optional()
-        .sql()?;
-    match png {
-        None => Ok(None),
-        Some(None) => Err(corrupt("icon image")),
-        Some(Some(png)) => {
-            let asset = EntryIconAsset { id, png };
-            asset.validate().map_err(|_| corrupt("icon image"))?;
-            Ok(Some(asset))
-        }
-    }
-}
-
 /// Which versions of an item to load.
 pub(crate) enum Versions {
     All,
@@ -467,7 +437,7 @@ pub(crate) fn versions(
     };
     let sql = format!(
         "SELECT v.id, v.author, v.clock_millis, v.clock_counter, x.folder_id, x.favorite, \
-                x.trashed, x.icon_asset_id \
+                x.trashed \
          FROM versions v LEFT JOIN item_index x ON x.version_id = v.id \
          WHERE v.record_id = ?1 AND v.record_kind = 1 {filter} ORDER BY v.rowid DESC"
     );

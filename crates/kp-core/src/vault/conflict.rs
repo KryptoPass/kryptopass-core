@@ -158,7 +158,7 @@ impl<S: Store, C: Cipher> Vault<S, C> {
                 DiffTarget::Favorite => edit.favorite(state.is_some_and(|state| state.favorite)),
                 DiffTarget::Trashed => edit.trashed(state.is_some_and(|state| state.trashed)),
                 DiffTarget::Icon => {
-                    edit.icon(self.icon_choice(state.and_then(|state| state.icon.as_ref()))?)
+                    edit.icon(icon_choice(state.and_then(|state| state.icon.as_ref())))
                 }
                 DiffTarget::Field(field) => {
                     match chosen.and_then(|item| item.content.value(field.as_str())) {
@@ -191,17 +191,13 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         tracing::info!(item = %meta.id.0, revision = meta.revision, "item conflict resolved");
         Ok(meta)
     }
+}
 
-    /// The icon choice that keeps `icon` as it is.
-    fn icon_choice(&self, icon: Option<&EntryIcon>) -> Result<IconChoice, VaultError> {
-        Ok(match icon {
-            Some(EntryIcon::Theme { name }) => IconChoice::Theme(name.clone()),
-            Some(EntryIcon::Image { asset_id }) => match self.store.icon_asset(*asset_id)? {
-                Some(asset) => IconChoice::Image(asset),
-                None => IconChoice::StoredImage(*asset_id),
-            },
-            Some(EntryIcon::Favicon { .. }) | None => IconChoice::Automatic,
-        })
+/// The icon choice that keeps `icon` as it is.
+fn icon_choice(icon: Option<&EntryIcon>) -> IconChoice {
+    match icon {
+        Some(EntryIcon::Custom { image }) => IconChoice::Custom(image.clone()),
+        Some(EntryIcon::Site { .. }) | None => IconChoice::Automatic,
     }
 }
 
@@ -253,13 +249,13 @@ fn state_differences(
         false,
         newer,
     ));
-    // An automatic icon follows the content, so only icons the person chose
-    // (theme or picture) can conflict.
+    // An automatic icon follows the content, so only an image the person chose
+    // can conflict.
     let chosen = |state: &ItemState| {
         state
             .icon
             .clone()
-            .filter(|icon| !matches!(icon, EntryIcon::Favicon { .. }))
+            .filter(|icon| !matches!(icon, EntryIcon::Site { .. }))
     };
     let (base_icon, ours_icon, theirs_icon) = (base.map(chosen), chosen(ours), chosen(theirs));
     differences.extend(compare(

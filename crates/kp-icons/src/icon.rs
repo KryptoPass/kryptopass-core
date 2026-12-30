@@ -1,10 +1,12 @@
 //! What an icon is, where it comes from and how an item refers to it.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zeroize::Zeroize;
 
-use crate::clean::CleanImage;
+use crate::clean::{CleanImage, Format};
 
 /// What an item says about its icon. It goes in the item's encrypted state.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -33,7 +35,7 @@ pub struct Usage {
 }
 
 /// The public name of a site: lowercase, and never one of the local network.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Host(String);
 
 #[derive(Debug, Error)]
@@ -42,12 +44,45 @@ pub struct InvalidHost;
 
 impl Host {
     pub fn parse(name: &str) -> Result<Self, InvalidHost> {
-        unimplemented!()
+        let Ok(url::Host::Domain(name)) = url::Host::parse(name.trim_end_matches('.')) else {
+            return Err(InvalidHost);
+        };
+        let (_, last) = name.rsplit_once('.').ok_or(InvalidHost)?;
+        let written_well = name.len() <= 253
+            && name.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        // An encoded ending such as `xn--p1ai` has digits; no other public one does.
+        let public = last.len() >= 2
+            && (last.starts_with("xn--") || last.bytes().all(|b| b.is_ascii_lowercase()))
+            && !matches!(
+                last,
+                "localhost" | "local" | "internal" | "test" | "invalid" | "example" | "onion"
+            )
+            && !matches!(name.as_str(), "example.com" | "example.net" | "example.org")
+            && !name.ends_with(".home.arpa");
+        if written_well && public {
+            Ok(Self(name))
+        } else {
+            Err(InvalidHost)
+        }
     }
 
     /// The site of a web address saved in an item, if it can have an icon.
+    ///
+    /// One with a port has none: behind it there may be something else.
     pub fn of_address(address: &str) -> Option<Self> {
-        unimplemented!()
+        let url = url::Url::parse(address).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || url.port().is_some() {
+            return None;
+        }
+        Self::parse(url.host_str()?).ok()
     }
 
     pub fn as_str(&self) -> &str {
@@ -55,10 +90,48 @@ impl Host {
     }
 }
 
+/// Without the name, so that no log tells it.
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Host(..)")
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 /// SHA-256 of the format and bytes of a [`CleanImage`]: two equal images are the same
 /// one. A name, never a key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageId(pub [u8; 32]);
+
+impl ImageId {
+    pub(crate) fn of(content: &CleanImage) -> Self {
+        let format: u8 = match content.format() {
+            Format::Png => 0,
+            Format::Svg {
+                follows_text: false,
+            } => 1,
+            Format::Svg { follows_text: true } => 2,
+        };
+        Self(
+            Sha256::new()
+                .chain_update([format])
+                .chain_update(content.bytes())
+                .finalize()
+                .into(),
+        )
+    }
+}
+
+impl std::fmt::Debug for ImageId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ImageId(..)")
+    }
+}
 
 /// An OpenPGP key, as the application names it. Opaque here.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -67,6 +140,20 @@ pub struct KeyId(pub String);
 /// Unix time in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timestamp(pub u64);
+
+impl Timestamp {
+    pub(crate) fn now() -> Self {
+        Self(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+        )
+    }
+
+    pub(crate) fn after(self, time: Duration) -> Self {
+        Self(self.0.saturating_add(time.as_secs()))
+    }
+}
 
 /// An icon as it is kept.
 #[derive(Clone, Debug)]
@@ -85,6 +172,12 @@ pub(crate) struct SiteIcon {
     pub(crate) ttl: Duration,
 }
 
+impl SiteIcon {
+    pub(crate) fn has_image(&self) -> bool {
+        self.normal.is_some() || self.touch.is_some()
+    }
+}
+
 /// It never expires, and no site can give it again.
 #[derive(Clone, Debug)]
 pub(crate) struct CustomIcon {
@@ -101,6 +194,35 @@ pub(crate) struct Image {
 
 impl Image {
     pub(crate) fn new(content: CleanImage) -> Self {
-        unimplemented!()
+        Self {
+            id: ImageId::of(&content),
+            content,
+        }
+    }
+}
+
+impl Icon {
+    pub(crate) fn reference(&self) -> IconRef {
+        match self {
+            Self::Site(icon) => IconRef::Site(icon.host.clone()),
+            Self::Custom(icon) => IconRef::Custom(icon.image.id),
+        }
+    }
+
+    pub(crate) fn images(&self) -> impl Iterator<Item = &Image> {
+        let (first, second) = match self {
+            Self::Site(icon) => (icon.normal.as_ref(), icon.touch.as_ref()),
+            Self::Custom(icon) => (Some(&icon.image), None),
+        };
+        first.into_iter().chain(second)
+    }
+
+    /// The image of that version, or of the other one.
+    pub(crate) fn image(&self, kind: Kind) -> Option<&Image> {
+        match (self, kind) {
+            (Self::Site(icon), Kind::Normal) => icon.normal.as_ref().or(icon.touch.as_ref()),
+            (Self::Site(icon), Kind::Touch) => icon.touch.as_ref().or(icon.normal.as_ref()),
+            (Self::Custom(icon), _) => Some(&icon.image),
+        }
     }
 }

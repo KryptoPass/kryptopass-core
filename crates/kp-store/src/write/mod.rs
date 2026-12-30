@@ -16,10 +16,10 @@ pub(crate) use items::{
 };
 
 use kryptopass_core::vault::{Change, StoreError};
-use kryptopass_core::{EntryIcon, EntryIconAsset, FolderId, SecretId};
+use kryptopass_core::{FolderId, SecretId};
 use kryptopass_identity::DeviceIdentity;
 use kryptopass_index::OpenIndex;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::convert::{SqlResult, StoreResult, text};
 use kryptopass_core::util::MAX_CIPHERTEXT_BYTES;
@@ -168,48 +168,14 @@ pub(super) fn check_ciphertext(ciphertext: &[u8]) -> StoreResult<()> {
     Ok(())
 }
 
-/// Stores the image of a newly chosen picture icon; it must be the icon given.
-pub(super) fn store_icon_asset(
-    connection: &Connection,
-    icon: Option<&EntryIcon>,
-    asset: Option<&EntryIconAsset>,
-) -> StoreResult<()> {
-    let Some(asset) = asset else {
-        return Ok(());
-    };
-    if icon != Some(&EntryIcon::Image { asset_id: asset.id }) || asset.validate().is_err() {
-        return Err(StoreError::Rejected("icon image does not match the icon"));
-    }
-    let exists = connection
-        .query_row(
-            "SELECT 1 FROM entry_icon_assets WHERE id = ?1",
-            [text(asset.id)],
-            |_| Ok(()),
-        )
-        .optional()
-        .sql()?
-        .is_some();
-    if !exists {
-        connection
-            .execute(
-                "INSERT INTO entry_icon_assets(id, png) VALUES (?1, ?2)",
-                params![text(asset.id), asset.png],
-            )
-            .sql()?;
-    }
-    Ok(())
-}
-
-/// Removes blobs and icon images no version refers to any more. Only
+/// Removes blobs no version refers to any more. Only
 /// deletions orphan them, so only they call this.
 pub(crate) fn collect_garbage(connection: &Connection) -> StoreResult<()> {
     connection
         .execute_batch(
             "DELETE FROM blobs WHERE hash NOT IN
                  (SELECT content_hash FROM versions WHERE content_hash IS NOT NULL)
-                 AND hash NOT IN (SELECT hash FROM version_attachments);
-             DELETE FROM entry_icon_assets WHERE id NOT IN
-                 (SELECT icon_asset_id FROM item_index WHERE icon_asset_id IS NOT NULL);",
+                 AND hash NOT IN (SELECT hash FROM version_attachments);",
         )
         .sql()
 }

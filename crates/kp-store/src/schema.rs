@@ -1,4 +1,4 @@
-//! Store identity and the layout of schema version 1.
+//! Store identity and the layout of schema version 2.
 //!
 //! Two layers share the file. The Sync layer is the truth: every signed
 //! version (`versions` with its parents, recipients and attachments), the
@@ -8,9 +8,10 @@
 //! what arrived without that proof (`set_aside`, never shown nor offered) and
 //! what another device deleted lately (`recoverable`). The local index is derived: `item_index` has the structure of
 //! the versions this device opened, and `items` the head shown for each
-//! readable item with its local revision. Names, templates and icons are in
-//! no column: `sealed_index` keeps them as one OpenPGP message per key of
-//! this device (`kp-index`). `default_recipients` and `key_settings` hold
+//! readable item with its local revision. Names, templates and which icon an
+//! item shows are in no column: `sealed_index` keeps them as one OpenPGP
+//! message per key of this device (`kp-index`). The icons themselves are in
+//! `icons`, also as OpenPGP messages (`kp-icons`). `default_recipients` and `key_settings` hold
 //! the vault's settings; no table singles out a key.
 //!
 //! A file with another application id, version or layout is refused and left
@@ -20,7 +21,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::path::Path;
 
-pub(crate) const SCHEMA_VERSION: i64 = 1;
+pub(crate) const SCHEMA_VERSION: i64 = 2;
 pub(crate) const APPLICATION_ID: i64 = 0x4b50_5331;
 
 const SCHEMA: &str = "
@@ -39,9 +40,13 @@ CREATE TABLE folder_recipients (
     fingerprint TEXT NOT NULL,
     PRIMARY KEY(folder_id, fingerprint)
 );
-CREATE TABLE entry_icon_assets (
+-- For each key, one OpenPGP message with every icon it may see and, until they
+-- are joined to it, a few small ones. The id is random.
+CREATE TABLE icons (
     id TEXT PRIMARY KEY NOT NULL,
-    png BLOB NOT NULL CHECK(typeof(png) = 'blob' AND length(png) BETWEEN 45 AND 524288)
+    fingerprint TEXT NOT NULL CHECK(length(fingerprint) IN (40, 64)),
+    message BLOB NOT NULL
+        CHECK(typeof(message) = 'blob' AND length(message) BETWEEN 1 AND 135266304)
 );
 -- Signed versions of items and folders, as Sync carries them.
 CREATE TABLE versions (
@@ -164,8 +169,7 @@ CREATE TABLE item_index (
     wanted_folder TEXT,
     folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
     favorite INTEGER NOT NULL CHECK(favorite IN (0, 1)),
-    trashed INTEGER NOT NULL CHECK(trashed IN (0, 1)),
-    icon_asset_id TEXT REFERENCES entry_icon_assets(id) ON DELETE RESTRICT
+    trashed INTEGER NOT NULL CHECK(trashed IN (0, 1))
 );
 -- Names and searchable values, as an OpenPGP message to each key.
 CREATE TABLE sealed_index (
@@ -216,7 +220,7 @@ CREATE INDEX version_attachments_by_hash ON version_attachments(hash);
 CREATE INDEX item_index_by_folder ON item_index(folder_id);
 CREATE INDEX item_index_by_wanted_folder ON item_index(wanted_folder);
 CREATE INDEX folders_by_head ON folders(head);
-CREATE INDEX item_index_by_icon ON item_index(icon_asset_id);
+CREATE INDEX icons_by_key ON icons(fingerprint);
 CREATE INDEX items_by_head ON items(head);
 ";
 
@@ -224,7 +228,7 @@ CREATE INDEX items_by_head ON items(head);
 const PROBES: [&str; 23] = [
     "SELECT id, head, parent_id, sort_position FROM folders LIMIT 0",
     "SELECT folder_id, fingerprint FROM folder_recipients LIMIT 0",
-    "SELECT id, png FROM entry_icon_assets LIMIT 0",
+    "SELECT id, fingerprint, message FROM icons LIMIT 0",
     "SELECT id, record_kind, record_id, author, clock_millis, clock_counter, state, \
      content_hash, signature, hash FROM versions LIMIT 0",
     "SELECT version_id, parent_id FROM version_parents LIMIT 0",
@@ -244,8 +248,7 @@ const PROBES: [&str; 23] = [
      FROM recoverable LIMIT 0",
     "SELECT version_id, parent FROM folder_index LIMIT 0",
     "SELECT version_id, fingerprint FROM folder_index_recipients LIMIT 0",
-    "SELECT version_id, wanted_folder, folder_id, favorite, trashed, icon_asset_id \
-     FROM item_index LIMIT 0",
+    "SELECT version_id, wanted_folder, folder_id, favorite, trashed FROM item_index LIMIT 0",
     "SELECT fingerprint, message FROM sealed_index LIMIT 0",
     "SELECT id, head, revision FROM items LIMIT 0",
     "SELECT first_item_id, second_item_id FROM item_links LIMIT 0",

@@ -7,11 +7,7 @@ pub mod search;
 pub mod util;
 pub mod vault;
 
-pub use domain::entry_icon::{
-    EntryIcon, EntryIconAsset, MAX_ENTRY_ICON_BYTES, MAX_ENTRY_ICON_DIMENSION,
-    automatic_icon_for_url, favicon_for_url, png_sha256, valid_favicon_host,
-    validate_normalized_png,
-};
+pub use domain::entry_icon::EntryIcon;
 pub use domain::item::{
     ActionError, CodecError, CustomValue, DiffKind, DiffTarget, Difference, FieldValue,
     FormatCheck, FormatRules, ITEM_SCHEMA_VERSION, IssueCode, IssueTarget, ItemContent, ItemIssue,

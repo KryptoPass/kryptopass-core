@@ -13,6 +13,7 @@ pub(crate) struct RemoteHello {
     pub(crate) synthetic_key_transfer_version: u32,
     pub(crate) vault_keys_version: u32,
     pub(crate) approval_version: u32,
+    pub(crate) icons_version: u32,
     pub(crate) key_transfer_unavailable_reason: u32,
     /// Cleaned for display, or `None` when it sent nothing usable.
     pub(crate) device_name: Option<String>,
@@ -84,6 +85,7 @@ pub(crate) struct SessionHelloContext<'a> {
     pub(crate) sync_version: u32,
     pub(crate) sync_rounds_version: u32,
     pub(crate) synthetic_key_transfer_version: u32,
+    pub(crate) icons_version: u32,
     pub(crate) expected_peer: PublicIdentity,
     pub(crate) generation: u64,
     pub(crate) directory: &'a DeviceDirectory,
@@ -118,6 +120,7 @@ pub(crate) async fn exchange_session_hello<T: PeerTransport>(
         vault_keys_version: VAULT_KEYS_VERSION,
         approval_version: approvals::APPROVAL_VERSION,
         fill_version: 0,
+        icons_version: context.icons_version,
         key_transfer_unavailable_reason: 0,
         device_name: local_device_name(),
     };
@@ -167,6 +170,7 @@ pub(crate) async fn exchange_session_hello<T: PeerTransport>(
                 synthetic_key_transfer_version: hello.synthetic_key_transfer_version,
                 vault_keys_version: hello.vault_keys_version,
                 approval_version: hello.approval_version,
+                icons_version: hello.icons_version,
                 key_transfer_unavailable_reason: hello.key_transfer_unavailable_reason,
                 device_name: display_device_name(&hello.device_name),
             };

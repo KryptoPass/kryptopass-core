@@ -146,31 +146,24 @@ pub(crate) fn fingerprint_text(bytes: &[u8]) -> StoreResult<String> {
         .map_err(|_| StoreError::Rejected("invalid recipient fingerprint"))
 }
 
-/// An icon from its image column and its name in the index.
-pub(crate) fn icon(image: Option<&str>, name: Option<&IconText>) -> StoreResult<Option<EntryIcon>> {
-    let icon = match (image, name) {
-        (Some(asset), _) => EntryIcon::Image {
-            asset_id: uuid(asset)?,
+/// Which icon an item shows, as the index names it.
+pub(crate) fn icon(name: Option<&IconText>) -> StoreResult<Option<EntryIcon>> {
+    let icon = match name {
+        None => return Ok(None),
+        Some(IconText::Site(host)) => EntryIcon::Site { host: host.clone() },
+        Some(IconText::Custom(image)) => EntryIcon::Custom {
+            image: image.clone(),
         },
-        (None, Some(IconText::Theme(name))) => EntryIcon::Theme { name: name.clone() },
-        (None, Some(IconText::Favicon(host))) => EntryIcon::Favicon { host: host.clone() },
-        (None, Some(IconText::Image(asset))) => EntryIcon::Image {
-            asset_id: uuid(asset)?,
-        },
-        (None, None) => return Ok(None),
     };
     icon.validate().map_err(|_| corrupt("icon"))?;
     Ok(Some(icon))
 }
 
-/// An icon as its image column or its name in the index.
-pub(crate) fn icon_parts(icon: Option<&EntryIcon>) -> (Option<String>, Option<IconText>) {
-    match icon {
-        None => (None, None),
-        Some(EntryIcon::Image { asset_id }) => (Some(text(*asset_id)), None),
-        Some(EntryIcon::Theme { name }) => (None, Some(IconText::Theme(name.clone()))),
-        Some(EntryIcon::Favicon { host }) => (None, Some(IconText::Favicon(host.clone()))),
-    }
+pub(crate) fn icon_text(icon: Option<&EntryIcon>) -> Option<IconText> {
+    icon.map(|icon| match icon {
+        EntryIcon::Site { host } => IconText::Site(host.clone()),
+        EntryIcon::Custom { image } => IconText::Custom(image.clone()),
+    })
 }
 
 pub(crate) fn recipients(fingerprints: Vec<String>) -> StoreResult<RecipientSet> {
