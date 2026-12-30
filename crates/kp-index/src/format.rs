@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::memory::Texts;
 use crate::{FolderText, IconText, ItemText};
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 1;
 
 #[derive(Debug, Error)]
 pub enum FormatError {

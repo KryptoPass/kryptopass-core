@@ -1,4 +1,4 @@
-//! Store identity and the layout of schema version 2.
+//! Store identity and the layout of schema version 1.
 //!
 //! Two layers share the file. The Sync layer is the truth: every signed
 //! version (`versions` with its parents, recipients and attachments), the
@@ -21,7 +21,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::path::Path;
 
-pub(crate) const SCHEMA_VERSION: i64 = 2;
+pub(crate) const SCHEMA_VERSION: i64 = 1;
 pub(crate) const APPLICATION_ID: i64 = 0x4b50_5331;
 
 const SCHEMA: &str = "

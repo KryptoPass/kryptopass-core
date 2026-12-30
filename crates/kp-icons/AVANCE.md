@@ -80,7 +80,8 @@ Fuera de la crate:
 
 - Desktop y Android: `SessionHello.icons_version` y el mensaje `IconsPart` (37). Se pide al conectar y cada vez que los
   elementos usan otros iconos.
-- El formato de la bóveda pasa a la versión 2 en los dos. También el de las copias de seguridad, que llevan los iconos.
+- El formato de la bóveda y el de las copias cambian en los dos y siguen siendo la versión 1: no hay migración, se empieza
+  de cero. Una bóveda de antes no se abre.
 - `kp-ffi` da a Android `VaultIcons` e `icon_site`.
 
 ## Lo que encontró el validador
