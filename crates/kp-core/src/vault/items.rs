@@ -28,6 +28,16 @@ impl<S: Store, C: Cipher> Vault<S, C> {
         logged("items_added", self.store.items_added().map_err(Into::into))
     }
 
+    /// When each item was last edited, in Unix milliseconds. Moving it, marking
+    /// it as favorite or trashing it does not count; encrypting it for other
+    /// keys does.
+    pub fn items_modified(&self) -> Result<HashMap<SecretId, u64>, VaultError> {
+        logged(
+            "items_modified",
+            self.store.items_modified().map_err(Into::into),
+        )
+    }
+
     /// Decrypts an item for viewing or editing, migrated to the current
     /// template version in memory.
     ///

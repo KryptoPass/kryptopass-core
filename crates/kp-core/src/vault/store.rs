@@ -280,6 +280,10 @@ pub trait Store {
     /// also for items this device cannot open.
     fn items_added(&self) -> Result<HashMap<SecretId, u64>, StoreError>;
 
+    /// When the encrypted content of each item last changed, in Unix
+    /// milliseconds, also for items this device cannot open.
+    fn items_modified(&self) -> Result<HashMap<SecretId, u64>, StoreError>;
+
     /// Metadata of one item, without loading its encrypted payload.
     fn item_meta(&self, id: SecretId) -> Result<Option<ItemMeta>, StoreError>;
 

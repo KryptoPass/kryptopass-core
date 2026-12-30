@@ -231,12 +231,28 @@ pub(crate) fn items(connection: &Connection, index: &OpenIndex) -> StoreResult<V
 /// When the first version of each item was written. A version's clock is later
 /// than its parents', so the first one has the lowest.
 pub(crate) fn items_added(connection: &Connection) -> StoreResult<HashMap<SecretId, u64>> {
-    let mut statement = connection
-        .prepare(
-            "SELECT record_id, MIN(clock_millis) FROM versions WHERE record_kind = 1 \
-             GROUP BY record_id",
-        )
-        .sql()?;
+    item_times(
+        connection,
+        "SELECT record_id, MIN(clock_millis) FROM versions WHERE record_kind = 1 \
+         GROUP BY record_id",
+    )
+}
+
+/// When the content of each item last changed. A version with the encrypted
+/// content of a parent only moved the item, marked it or trashed it.
+pub(crate) fn items_modified(connection: &Connection) -> StoreResult<HashMap<SecretId, u64>> {
+    item_times(
+        connection,
+        "SELECT v.record_id, MAX(v.clock_millis) FROM versions v WHERE v.record_kind = 1 \
+         AND NOT EXISTS (SELECT 1 FROM version_parents p JOIN versions b ON b.id = p.parent_id \
+         WHERE p.version_id = v.id AND b.content_hash = v.content_hash) \
+         GROUP BY v.record_id",
+    )
+}
+
+/// The item and the time, in Unix milliseconds, of each row of `sql`.
+fn item_times(connection: &Connection, sql: &str) -> StoreResult<HashMap<SecretId, u64>> {
+    let mut statement = connection.prepare(sql).sql()?;
     let rows = statement
         .query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -245,9 +261,9 @@ pub(crate) fn items_added(connection: &Connection) -> StoreResult<HashMap<Secret
         .collect::<rusqlite::Result<Vec<_>>>()
         .sql()?;
     rows.into_iter()
-        .map(|(record, added)| {
-            let added = u64::try_from(added).map_err(|_| corrupt("version clock"))?;
-            Ok((item_id(&record)?, added))
+        .map(|(record, millis)| {
+            let millis = u64::try_from(millis).map_err(|_| corrupt("version clock"))?;
+            Ok((item_id(&record)?, millis))
         })
         .collect()
 }

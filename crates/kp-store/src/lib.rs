@@ -94,6 +94,10 @@ impl Store for SqliteStore {
         self.read(read::items_added)
     }
 
+    fn items_modified(&self) -> Result<HashMap<SecretId, u64>, StoreError> {
+        self.read(read::items_modified)
+    }
+
     fn item_meta(&self, id: SecretId) -> Result<Option<ItemMeta>, StoreError> {
         self.read(|connection| read::item_meta(connection, &self.index, id))
     }
