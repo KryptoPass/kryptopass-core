@@ -2218,6 +2218,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kp-icons"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "url",
+]
+
+[[package]]
 name = "kp-identity"
 version = "0.1.0"
 dependencies = [

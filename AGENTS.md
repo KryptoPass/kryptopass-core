@@ -89,6 +89,10 @@ Antes de añadir o cambiar un importador en `kp-import`, lee
   texto para personas ni secretos.
 - Sin secretos en texto plano como fallback ni en logs. Primitivas y protocolos
   con bibliotecas estándar, nunca implementados a mano.
+- Solo OpenPGP cifra y descifra lo que se guarda. Prohibido el envelope encryption: ninguna clave
+  propia, ni al azar ni derivada con hash, HMAC o HKDF, aunque vaya dentro de un mensaje OpenPGP.
+  Muchas cosas pequeñas van juntas en un mensaje. `kp-icon-cache` lo incumple y la sustituye
+  `kp-icons`.
 - OpenPGP vive en `kp-openpgp`: el motor en `backends/` (hoy solo `gpgme`), lo
   propio de cada sistema en `platform/`. Ninguna crate nueva depende de `gpgme`;
   `kp-backend/src/infrastructure/openpgp.rs` se mueve en la Fase 1b. Plan:

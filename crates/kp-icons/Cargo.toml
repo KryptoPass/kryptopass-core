@@ -1,0 +1,22 @@
+[package]
+name = "kp-icons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The icons of the vault: fetched, cleaned, encrypted, kept fresh and handed out"
+
+[lib]
+name = "kp_icons"
+
+[features]
+# The bridge to Qt in `native/`. Off, so the core and Android build without Qt.
+qt = []
+
+[dependencies]
+thiserror = "2"
+url = "2"
+
+[lints]
+workspace = true
