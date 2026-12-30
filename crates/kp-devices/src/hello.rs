@@ -117,6 +117,7 @@ pub(crate) async fn exchange_session_hello<T: PeerTransport>(
         sync_rounds_version: context.sync_rounds_version,
         vault_keys_version: VAULT_KEYS_VERSION,
         approval_version: approvals::APPROVAL_VERSION,
+        fill_version: 0,
         key_transfer_unavailable_reason: 0,
         device_name: local_device_name(),
     };

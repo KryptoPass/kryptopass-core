@@ -43,8 +43,14 @@ pub const MAX_ACTIVE_TRANSFERS: usize = 2;
 /// Maximum declared bytes reserved by simultaneous assemblies.
 pub const MAX_BUFFERED_TRANSFER_BYTES: usize = 8 * 1024 * 1024;
 
+mod fill;
 mod offer;
 
+pub use fill::{
+    FILL_DENIED, FILL_EXPIRED, FILL_FILLED, FILL_NO_ACCOUNTS, FILL_UNAVAILABLE, FILL_VERSION,
+    MAX_FILL_WAIT_MILLIS,
+};
+use fill::{validate_fill_cancel, validate_fill_request, validate_fill_response};
 pub use offer::{
     MAX_OFFER_CHARS, MAX_OFFER_ENDPOINTS, OFFER_PREFIX, OFFER_VERSION, decode_pairing_offer,
     encode_pairing_offer,
@@ -204,6 +210,12 @@ pub enum MessagePayload {
     /// A request is over on one side.
     ApprovalCancel(proto::ApprovalCancel),
     RouteAnnouncement(proto::RouteAnnouncement),
+    /// A linked browser asks for a login.
+    FillRequest(proto::FillRequest),
+    /// The answer to it; may carry a password.
+    FillResponse(proto::FillResponse),
+    /// The browser no longer waits.
+    FillCancel(proto::FillCancel),
 }
 
 impl MessagePayload {
@@ -243,6 +255,9 @@ impl MessagePayload {
             Self::ApprovalResponse(message) => message.encode_to_vec(),
             Self::ApprovalCancel(message) => message.encode_to_vec(),
             Self::RouteAnnouncement(message) => message.encode_to_vec(),
+            Self::FillRequest(message) => message.encode_to_vec(),
+            Self::FillResponse(message) => message.encode_to_vec(),
+            Self::FillCancel(message) => message.encode_to_vec(),
         }
     }
 }
@@ -279,6 +294,9 @@ impl fmt::Debug for MessagePayload {
             Self::ApprovalResponse(_) => "ApprovalResponse",
             Self::ApprovalCancel(_) => "ApprovalCancel",
             Self::RouteAnnouncement(_) => "RouteAnnouncement",
+            Self::FillRequest(_) => "FillRequest",
+            Self::FillResponse(_) => "FillResponse",
+            Self::FillCancel(_) => "FillCancel",
         };
         f.write_str(name)
     }
@@ -628,6 +646,9 @@ fn message_type_name(message_type: proto::MessageType) -> &'static str {
         Type::ApprovalResponse => "ApprovalResponse",
         Type::ApprovalCancel => "ApprovalCancel",
         Type::RouteAnnouncement => "RouteAnnouncement",
+        Type::FillRequest => "FillRequest",
+        Type::FillResponse => "FillResponse",
+        Type::FillCancel => "FillCancel",
     }
 }
 
@@ -739,6 +760,9 @@ fn decode_payload(type_value: i32, bytes: &[u8]) -> Result<MessagePayload, Proto
             RouteAnnouncement,
             validate_route_announcement
         ),
+        Type::FillRequest => decode!(proto::FillRequest, FillRequest, validate_fill_request),
+        Type::FillResponse => decode!(proto::FillResponse, FillResponse, validate_fill_response),
+        Type::FillCancel => decode!(proto::FillCancel, FillCancel, validate_fill_cancel),
     })
 }
 
@@ -969,6 +993,11 @@ fn validate_session_hello(value: &proto::SessionHello) -> Result<(), ProtocolErr
             field: "approval_version",
         });
     }
+    if value.fill_version > 1 {
+        return Err(ProtocolError::InvalidField {
+            field: "fill_version",
+        });
+    }
     if value.reconnect_port > u32::from(u16::MAX) {
         return Err(ProtocolError::InvalidField {
             field: "reconnect_port",
@@ -1033,7 +1062,11 @@ pub const MAX_APPROVAL_PROCESS_CHAIN: usize = 8;
 /// Longest passphrase an approval may carry.
 pub const MAX_APPROVAL_PASSPHRASE: usize = 1024;
 
-fn require_max(value: &str, maximum: usize, field: &'static str) -> Result<(), ProtocolError> {
+pub(crate) fn require_max(
+    value: &str,
+    maximum: usize,
+    field: &'static str,
+) -> Result<(), ProtocolError> {
     if value.len() > maximum {
         return Err(ProtocolError::InvalidField { field });
     }

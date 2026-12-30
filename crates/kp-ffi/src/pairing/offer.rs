@@ -51,6 +51,11 @@ pub fn decode_pairing_offer(code: String) -> Result<FfiPairingOffer, FfiPairingE
         Some(proto::pairing_offer::Purpose::ReconnectDeviceId(device_id)) => {
             (None, Some(device_id))
         }
+        // Not offered to the apps yet: it must never end among trusted devices.
+        Some(proto::pairing_offer::Purpose::BrowserInvite(mut wire)) => {
+            wire.single_use_token.zeroize();
+            return Err(FfiPairingError::InvalidInput);
+        }
         None => return Err(FfiPairingError::InvalidInput),
     };
     let lan: Vec<FfiLanEndpoint> = offer

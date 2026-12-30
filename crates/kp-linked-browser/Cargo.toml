@@ -1,0 +1,30 @@
+[package]
+name = "kp-linked-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A browser that asks a device for the login of a page: both ends of the session"
+publish = false
+
+[lib]
+name = "kryptopass_linked_browser"
+
+[dependencies]
+async-trait = "0.1"
+getrandom = "0.3"
+kryptopass_identity = { package = "kp-identity", path = "../kp-identity" }
+kryptopass_pairing = { package = "kp-pairing", path = "../kp-pairing" }
+kryptopass_protocol = { package = "kp-protocol", path = "../kp-protocol" }
+kryptopass_sites = { package = "kp-sites", path = "../kp-sites" }
+kryptopass_transport = { package = "kp-transport", path = "../kp-transport" }
+thiserror = "2"
+tokio = { version = "1", features = ["macros"] }
+tracing = "0.1"
+zeroize = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }
+
+[lints]
+workspace = true

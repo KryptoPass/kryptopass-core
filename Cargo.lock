@@ -2319,6 +2319,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "kp-linked-browser"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "getrandom 0.3.4",
+ "kp-identity",
+ "kp-pairing",
+ "kp-protocol",
+ "kp-sites",
+ "kp-transport",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "kp-memsec"
 version = "0.1.0"
 dependencies = [

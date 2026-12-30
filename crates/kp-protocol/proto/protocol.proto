@@ -35,6 +35,9 @@ enum MessageType {
   MESSAGE_TYPE_APPROVAL_RESPONSE = 31;
   MESSAGE_TYPE_APPROVAL_CANCEL = 32;
   MESSAGE_TYPE_ROUTE_ANNOUNCEMENT = 33;
+  MESSAGE_TYPE_FILL_REQUEST = 34;
+  MESSAGE_TYPE_FILL_RESPONSE = 35;
+  MESSAGE_TYPE_FILL_CANCEL = 36;
 }
 
 // `payload` is the encoded message selected by `message_type`.
@@ -236,6 +239,7 @@ message SessionHello {
   // The sender's own name for itself ("Pixel 8", the computer's hostname), 0..64 bytes.
   // Display only, shown while the user has not named the device; never identifies it.
   string device_name = 10;
+  uint32 fill_version = 11;       // 0 unsupported; 1 linked browser session: only Fill messages follow
 }
 
 // Public fingerprints of the OpenPGP keys the sender holds private keys for, so the
@@ -337,6 +341,34 @@ message RouteAnnouncement {
   bytes room = 2;                  // 32 bytes, not all zero
 }
 
+// A linked browser asks for the login of the page it is on. It is not a trusted
+// device: it never syncs, approves nor learns which accounts exist.
+message FillRequest {
+  bytes request_id = 1;            // 16 random bytes, never all zero; echoed once by the response
+  string origin = 2;               // "https://host[:port]" of the page, 1..512 bytes; the browser vouches for it
+  bool username = 3;               // the values the page has fields for; at least one
+  bool password = 4;
+  bool one_time_code = 5;
+  string shown = 6;                // user the page already shows, 0..1024 bytes; a hint, never a choice
+  bytes ticket = 7;                // empty, or the 16 bytes of the login that this one goes on with
+  uint32 expires_in_millis = 8;    // 1..300000; the answering device drops it afterwards
+}
+
+message FillResponse {
+  bytes request_id = 1;            // 16 bytes, of the outstanding request
+  uint32 outcome = 2;              // 1 filled, 2 denied, 3 no accounts, 4 unavailable, 5 expired
+  // Only with outcome 1, only values that were asked for, at least one; empty means none.
+  string username = 3;             // 0..1024 bytes
+  string password = 4;             // 0..16384 bytes
+  string one_time_code = 5;        // 0..16 bytes
+  bytes ticket = 6;                // 16 bytes with outcome 1, empty otherwise
+}
+
+// Browser to device: nobody waits for the answer any more.
+message FillCancel {
+  bytes request_id = 1;            // 16 bytes
+}
+
 // Out-of-band offer shown as a QR code: "kp1:" followed by this message in
 // unpadded base64url. It carries routes and, for a first pairing, the bearer
 // invitation; trust still comes only from Noise and the confirmation code.
@@ -346,6 +378,9 @@ message PairingOffer {
   oneof purpose {
     PairingInvite invite = 3;       // first pairing
     bytes reconnect_device_id = 4;  // 32 bytes: the trusted device offering to reconnect
+    // First pairing of a browser, kept apart from the trusted devices. A purpose of its
+    // own, so that an app that does not know it refuses the code.
+    PairingInvite browser_invite = 8;
   }
   repeated LanEndpoint lan = 5;     // at most 16, in the order to try them
   string relay_origin = 6;          // empty, or wss://host[:port] as in RouteAnnouncement

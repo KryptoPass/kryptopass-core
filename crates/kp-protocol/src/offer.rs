@@ -64,7 +64,10 @@ fn validate_pairing_offer(offer: &proto::PairingOffer) -> Result<(), ProtocolErr
     }
     require_id(&offer.session_id, 16, "session_id")?;
     match &offer.purpose {
-        Some(proto::pairing_offer::Purpose::Invite(invite)) => validate_pairing_invite(invite)?,
+        Some(
+            proto::pairing_offer::Purpose::Invite(invite)
+            | proto::pairing_offer::Purpose::BrowserInvite(invite),
+        ) => validate_pairing_invite(invite)?,
         Some(proto::pairing_offer::Purpose::ReconnectDeviceId(device_id)) => {
             require_id(device_id, 32, "reconnect_device_id")?;
         }
