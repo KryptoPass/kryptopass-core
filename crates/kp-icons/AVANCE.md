@@ -97,6 +97,18 @@ Un subagente comparó el README con el código y las interfaces, norma por norma
 - Con `RUST_LOG=debug`, las librerías de red de Desktop escribían los sitios.
 - Desktop echaba la culpa a la imagen cuando lo que fallaba era guardarla.
 
+## Comparado con la extracción anterior (2026-12-30)
+
+Los dos caminos contra 190 sitios públicos, con el mismo cliente:
+
+- **Arreglado: el importador pedía el icono de Apple.** También la ficha en Android. Ahora se pide siempre el normal, y el
+  de Apple queda para cuando no hay otro.
+- **Arreglado: SVG en negro o vacíos.** 4 de 41 usaban `:root`, `var()` o `color(display-p3 …)`, que `usvg` no entiende. Se
+  rechazan como los que llevan texto, y se usa el siguiente icono del sitio.
+- **Falta decidir: `/favicon.ico` como último recurso.** Antes era lo primero que se pedía. Si la portada no responde a
+  tiempo, ahora no se prueba. Pasó en 1 de 190.
+- **Falta decidir: el logo del gestor en el asistente inicial.** No sale, porque sin bóveda no hay iconos abiertos.
+
 ## Decidido por la persona
 
 - **«Solo por VPN» en Desktop no cuenta para los iconos.** Con la VPN puesta, el sistema ya los lleva por ella. En Android

@@ -21,6 +21,19 @@ use crate::storage::message::{MAX_IMAGE_BYTES, MAX_PNG_SIDE, MAX_SVG_ELEMENTS};
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const ICO_SIGNATURE: &[u8] = &[0, 0, 1, 0];
 
+/// Ways to give a color that the SVG reader does not know: it would paint black or
+/// nothing in their place.
+const UNKNOWN_COLORS: [&str; 7] = [
+    ":root",
+    "var(",
+    "color(",
+    "color-mix(",
+    "light-dark(",
+    // Also `oklab` and `oklch`.
+    "lab(",
+    "lch(",
+];
+
 /// A small image without metadata. Having one proves that it was made or checked here.
 ///
 /// Its bytes never leave the crate, so no other SVG reader sees them: to show it
@@ -92,7 +105,8 @@ pub enum CleanError {
     TooLarge,
     #[error("the image is damaged")]
     Damaged,
-    /// An SVG with text or with images inside. Without them it would look broken.
+    /// An SVG with text, with images inside or with colors of an unknown kind. Without
+    /// them it would look broken.
     #[error("the drawing uses something that cannot be shown")]
     Unsupported,
 }
@@ -133,6 +147,10 @@ impl Cleaner {
     }
 
     fn svg(&self, text: &str) -> Result<(Format, Vec<u8>), CleanError> {
+        let lowercase = text.to_ascii_lowercase();
+        if UNKNOWN_COLORS.iter().any(|color| lowercase.contains(color)) {
+            return Err(CleanError::Unsupported);
+        }
         let elements = self.config.svg_elements.min(MAX_SVG_ELEMENTS);
         let tree = read_svg(text, elements)?;
         let clean = tree.to_string(&usvg::WriteOptions {
@@ -141,7 +159,7 @@ impl Cleaner {
         });
         // Repeated parts are written once each, so it may have grown.
         read_svg(&clean, elements)?;
-        let follows_text = text.to_ascii_lowercase().contains("currentcolor") && one_color(&tree);
+        let follows_text = lowercase.contains("currentcolor") && one_color(&tree);
         Ok((Format::Svg { follows_text }, clean.into_bytes()))
     }
 
