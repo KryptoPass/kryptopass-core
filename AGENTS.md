@@ -16,6 +16,9 @@ Android (`../kryptopass-android`) es un igual de Desktop, no su cliente. El
 formato común está en `../kryptopass-desktop/docs/sin-revisar/sync/contrato.md`:
 cualquier cambio de formato se registra ahí antes de implementarlo en un lado.
 
+Antes de escribir Rust, lee `../rust-coding-style/README.md` y sus reglas: errores,
+configuración y las que se vayan sumando.
+
 Antes de añadir o cambiar un importador en `kp-import`, lee
 `../kryptopass-desktop/docs/guia-importadores.md`.
 
@@ -33,6 +36,10 @@ Antes de añadir o cambiar un importador en `kp-import`, lee
   en `bacon.toml`, no un comando suelto en un doc.
 - Commits: un cambio coherente por commit, Conventional Commits, mensaje en
   imperativo que describa el resultado. Skill `commit-quality`.
+- Revisión humana: cuando la persona está leyendo el código y corrige lo que ve, el
+  tipo es `human-revision(componente): descripción`, en lugar de `feat`, `fix`,
+  `refactor` o `docs`. Solo si ha dicho que está revisando el código. Lo que pide sin
+  más, o un fallo que vio usando la app, lleva su tipo normal. Ante la duda, pregunta.
 - Revisor `rust-comment-quality`: solo lee y reporta. Skills en `.agents/skills/`.
 
 ## Git: comandos peligrosos
