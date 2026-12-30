@@ -22,4 +22,4 @@ pub mod transport_diagnostics;
 mod usual_users;
 pub mod vault_access;
 
-pub use error::CoreError;
+pub use error::{CoreError, Exit};
